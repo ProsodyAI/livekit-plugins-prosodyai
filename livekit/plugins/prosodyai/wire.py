@@ -69,6 +69,7 @@ KIND_CONTROL = 0x03
 KIND_IDENTITY = 0x04
 KIND_TRANSCRIPT = 0x05
 KIND_EVENT = 0x06
+KIND_CODES = 0x07
 
 
 def speaker_label(lane: int) -> str:
