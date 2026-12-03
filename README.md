@@ -11,7 +11,7 @@ See [https://docs.livekit.io/agents/](https://docs.livekit.io/agents/) and
 pip install livekit-plugins-prosodyai
 ```
 
-Requires `livekit-agents` 1.8, which is where `DuplexModel` lives.
+Requires `livekit-agents >= 1.8.13` (where `DuplexModel` lives) and `pydantic >= 2.7`.
 
 ## Pre-requisites
 
@@ -19,7 +19,7 @@ You'll need an API key from ProsodyAI. It can be set as an environment variable:
 
 ## Usage
 
-`prosodyai.DuplexModel` is a LiveKit `DuplexModel`. Give it to an `AgentSession` as you would any speech model.
+`prosodyai.DuplexModel` is a LiveKit `DuplexModel` (accepting optional `api_key`, `base_url`, and `call_binding` forwarded from room dispatch metadata). Give it to an `AgentSession` as you would any speech model.
 
 ```python
 from livekit.agents import Agent, AgentSession
@@ -165,12 +165,16 @@ Subscribe on the model or on one session.
 | --- | --- |
 | `RoomEventType.TRANSCRIPT` | Words, the caller's and the agent's |
 | `RoomEventType.IDENTITY` | A caller committed to a person |
+| `RoomEventType.MOMENT` | A committed turn joined to its state delta (`MomentRecordEvent`) |
+| `RoomEventType.AGENT_STATE` | Agent state transitions (`AgentStateEvent`) |
 | `GatewayEventType.SPEAKER_CHANGE` | The floor passed to another speaker |
 | `GatewayEventType.AGENT_TOOL_STATUS` | A tool call started, completed or failed |
 | `ConversationEventType.TURN_BOUNDARY` | The floor passed between voices |
 | `ConversationEventType.BARGE_IN` | A second voice entered against held speech |
 | `ConversationEventType.STATE_DELTA` | A speaker's state moved against their baseline |
 | `ConversationEventType.ENTITY_SPAN` | A dictated entity's extent |
+
+`parse_room_event` decodes room data-topic events into typed `RoomEvent` objects; `GatewayControlFrame.CODES` (`0x07`) exposes the optional pre-encoded Mimi RVQ code frame kind.
 
 ## License
 
