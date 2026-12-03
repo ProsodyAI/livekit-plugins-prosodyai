@@ -9,6 +9,7 @@ from typing import Any
 
 from .frames import GatewayControlFrame
 from .wire import (
+    AgentStateEvent,
     ConversationBargeInEvent as BargeInEvent,
     ConversationEntitySpanEvent as EntitySpanEvent,
     ConversationIntonationPhraseEvent as IntonationPhraseEvent,
@@ -24,16 +25,19 @@ from .wire import (
     GatewaySpeakerChangeEvent as SpeakerChangeEvent,
     IdentityEvent,
     IntonationTerminal,
+    MomentRecordEvent,
     TextEvent,
     TranscriptDelta,
     TranscriptEvent,
     parse_conversation_event,
     parse_gateway_model_event,
     parse_identity_payload,
+    parse_room_event,
     parse_transcript_payload,
 )
 
 __all__ = [
+    "AgentStateEvent",
     "AgentToolEvent",
     "AgentToolStatusEvent",
     "BargeInEvent",
@@ -45,6 +49,7 @@ __all__ = [
     "IntonationPhraseEvent",
     "IntonationTerminal",
     "ModelEvent",
+    "MomentRecordEvent",
     "NewSpeakerEvent",
     "ProminenceEvent",
     "ReadyEvent",
@@ -55,6 +60,7 @@ __all__ = [
     "TranscriptEvent",
     "TurnBoundaryEvent",
     "parse_control_event",
+    "parse_room_event",
 ]
 
 
