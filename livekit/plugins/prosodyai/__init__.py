@@ -8,6 +8,7 @@ See https://prosodyai.app/docs and https://docs.livekit.io/agents/
 from . import realtime
 from .bridge import FullDuplexBridge
 from .events import (
+    AgentStateEvent,
     AgentToolEvent,
     AgentToolStatusEvent,
     BargeInEvent,
@@ -19,6 +20,7 @@ from .events import (
     IntonationPhraseEvent,
     IntonationTerminal,
     ModelEvent,
+    MomentRecordEvent,
     NewSpeakerEvent,
     ProminenceEvent,
     ReadyEvent,
@@ -29,6 +31,7 @@ from .events import (
     TranscriptEvent,
     TurnBoundaryEvent,
     parse_control_event,
+    parse_room_event,
 )
 from .gateway import (
     RECONNECTABLE_ERRORS,
@@ -51,6 +54,7 @@ from .version import __version__
 from .wire import ConversationEventType, GatewayEventType, RoomEventType
 
 __all__ = [
+    "AgentStateEvent",
     "AgentToolEvent",
     "AgentToolStatusEvent",
     "BargeInEvent",
@@ -68,6 +72,7 @@ __all__ = [
     "IntonationPhraseEvent",
     "IntonationTerminal",
     "ModelEvent",
+    "MomentRecordEvent",
     "NewSpeakerEvent",
     "ProminenceEvent",
     "RECONNECTABLE_ERRORS",
@@ -93,6 +98,7 @@ __all__ = [
     "TurnBoundaryEvent",
     "gateway_ws_url",
     "parse_control_event",
+    "parse_room_event",
     "realtime",
     "__version__",
 ]

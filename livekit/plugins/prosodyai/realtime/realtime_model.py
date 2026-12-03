@@ -73,6 +73,7 @@ __all__ = [
 class _RealtimeOptions:
     api_key: str
     url: str
+    call_binding: str | None = None
 
 
 class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
@@ -83,6 +84,7 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
         *,
         api_key: str | None = None,
         base_url: NotGivenOr[str] = NOT_GIVEN,
+        call_binding: str | None = None,
     ) -> None:
         """Connect a LiveKit AgentSession to the ProsodyAI speech model.
 
@@ -90,6 +92,8 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
             api_key: ProsodyAI API key. Defaults to ``PROSODYAI_API_KEY``.
             base_url: Gateway origin, for example ``https://api.prosodyai.app``
                 or ``wss://api.prosodyai.app``. Defaults to the production origin.
+            call_binding: Optional signed gateway call-binding token forwarded
+                from room dispatch metadata.
         """
         llm.DuplexModel.__init__(
             self,
@@ -108,7 +112,11 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
             api_key=api_key,
             base_url=base_url if is_given(base_url) else None,
         )
-        self._opts = _RealtimeOptions(api_key=connection.api_key, url=connection.url)
+        self._opts = _RealtimeOptions(
+            api_key=connection.api_key,
+            url=connection.url,
+            call_binding=call_binding,
+        )
         self._sessions = weakref.WeakSet[DuplexSession]()
 
     @property
@@ -189,6 +197,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
             api_key=self._model._opts.api_key,
             room_sample_rate=SAMPLE_RATE,
             publish_sample_rate=SAMPLE_RATE,
+            call_binding=self._model._opts.call_binding,
         )
         self._bridge_task = asyncio.create_task(self._run_bridge(), name="prosodyai-duplex")
         self._controls_task = asyncio.create_task(
