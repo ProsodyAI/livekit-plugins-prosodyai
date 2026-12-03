@@ -33,6 +33,7 @@ dependencies = [
     "livekit>=1.2.1",
     "livekit-agents>=1.8.13",
     "opentelemetry-api>=1.30",
+    "pydantic>=2.7",
     "websockets>=16",
     "numpy>=1.26",
     "sphn>=0.1.4",

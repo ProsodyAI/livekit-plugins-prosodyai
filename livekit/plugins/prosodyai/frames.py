@@ -22,6 +22,7 @@ class GatewayControlFrame:
     IDENTITY = 0x04
     TRANSCRIPT = 0x05
     EVENT = 0x06
+    CODES = 0x07
 
     kind: int
     payload: bytes

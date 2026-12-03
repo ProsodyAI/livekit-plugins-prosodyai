@@ -108,6 +108,9 @@ class SlotAdmitted(_Wire):
     transcribing: bool = False
     know: Optional[bool] = None
     directed: Optional[bool] = None
+    clock_interval_us: Optional[int] = None
+    next_tick_in_us: Optional[int] = None
+    replica_slots: Optional[int] = None
 
 
 class SlotBundle(_Wire):
