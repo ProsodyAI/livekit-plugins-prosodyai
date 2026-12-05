@@ -174,7 +174,7 @@ Subscribe on the model or on one session.
 | `ConversationEventType.STATE_DELTA` | A speaker's state moved against their baseline |
 | `ConversationEventType.ENTITY_SPAN` | A dictated entity's extent |
 
-`parse_room_event` decodes room data-topic events into typed `RoomEvent` objects; `GatewayControlFrame.CODES` (`0x07`) exposes the optional pre-encoded Mimi RVQ code frame kind.
+`parse_room_event` decodes room data-topic events into typed `RoomEvent` objects; `from livekit.plugins.prosodyai.frames import GatewayControlFrame` exposes `GatewayControlFrame.CODES` (`0x07`) for the optional pre-encoded Mimi RVQ code frame kind.
 
 ## License
 
