@@ -38,7 +38,7 @@ from ..events import (
     TranscriptEvent,
     TurnBoundaryEvent,
 )
-from ..gateway import SAMPLE_RATE, GatewayConnection
+from ..gateway import SAMPLE_RATE, GatewayConnection, SessionOptions
 from ..log import logger
 from ..thinking import (
     ClientControlType,
@@ -85,6 +85,10 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
         api_key: str | None = None,
         base_url: NotGivenOr[str] = NOT_GIVEN,
         call_binding: str | None = None,
+        voice: str | None = None,
+        capabilities: tuple[str, ...] = (),
+        reasoning_model: str | None = None,
+        options: SessionOptions | None = None,
     ) -> None:
         """Connect a LiveKit AgentSession to the ProsodyAI speech model.
 
@@ -94,6 +98,11 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
                 or ``wss://api.prosodyai.app``. Defaults to the production origin.
             call_binding: Optional signed gateway call-binding token forwarded
                 from room dispatch metadata.
+            voice: Optional speech backend (``personaplex`` | ``gpt-live`` | ``phonic``).
+            capabilities: Optional listening capabilities (e.g. ``transcription``,
+                ``diarization``, ``acoustic_state``).
+            reasoning_model: Optional reasoning model spec for tool/policy decisions.
+            options: Optional grouped :class:`SessionOptions` (overrides flat kwargs).
         """
         llm.DuplexModel.__init__(
             self,
@@ -108,9 +117,19 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
             ),
         )
         rtc.EventEmitter.__init__(self)
+        resolved_opts = options or (
+            SessionOptions(
+                voice=voice,
+                capabilities=tuple(capabilities),
+                reasoning_model=reasoning_model,
+            )
+            if (voice or capabilities or reasoning_model)
+            else None
+        )
         connection = GatewayConnection.from_environment(
             api_key=api_key,
             base_url=base_url if is_given(base_url) else None,
+            options=resolved_opts,
         )
         self._opts = _RealtimeOptions(
             api_key=connection.api_key,

@@ -37,6 +37,7 @@ from .gateway import (
     RECONNECTABLE_ERRORS,
     GatewayConnection,
     GatewayEnvError,
+    SessionOptions,
     gateway_ws_url,
 )
 from .realtime import DuplexModel, DuplexSession
@@ -86,6 +87,7 @@ __all__ = [
     "RoomToolManifest",
     "RoomToolReply",
     "RoomTools",
+    "SessionOptions",
     "ToolDefinition",
     "ToolResult",
     "ToolsUpdate",
