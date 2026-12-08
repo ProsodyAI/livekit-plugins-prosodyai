@@ -57,9 +57,7 @@ class AudioFrameCodec(Protocol):
 
     def encode_pcm(self, samples: np.ndarray) -> list[bytes]: ...
 
-    def decode_frame(
-        self, message: bytes
-    ) -> GatewayAudio | GatewayControlFrame | None: ...
+    def decode_frame(self, message: bytes) -> GatewayAudio | GatewayControlFrame | None: ...
 
 
 class OpusFrameCodec:
@@ -113,9 +111,7 @@ class OpusFrameCodec:
                 frames.append(bytes([GatewayAudio.KIND]) + packet)
         return frames
 
-    def decode_frame(
-        self, message: bytes
-    ) -> GatewayAudio | GatewayControlFrame | None:
+    def decode_frame(self, message: bytes) -> GatewayAudio | GatewayControlFrame | None:
         """Decode one binary wire message into audio PCM or a typed control frame."""
         reader = self._reader
         if reader is None or not message:
