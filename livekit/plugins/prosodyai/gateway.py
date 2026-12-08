@@ -183,9 +183,7 @@ class GatewaySession:
         socket = self._socket
         if socket is None:
             return
-        await socket.send(
-            bytes([KIND_CONTROL]) + control.model_dump_json().encode("utf-8")
-        )
+        await socket.send(bytes([KIND_CONTROL]) + control.model_dump_json().encode("utf-8"))
 
     async def send_audio(self, samples: np.ndarray) -> None:
         socket = self._socket
