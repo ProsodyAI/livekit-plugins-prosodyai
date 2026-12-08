@@ -27,6 +27,7 @@ import threading
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -60,6 +61,21 @@ class Intent(StrEnum):
     SAY = "say"
 
 
+class StateGraphDelta(BaseModel):
+    """Compact Merkle-UUIDv5 HAMT diff summary from ``prosody_semantics::graph::StateGraphSummary``."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
+
+    before_root: str
+    after_root: str
+    added_datoms: tuple[str, ...] = ()
+    removed_datoms: tuple[str, ...] = ()
+    changed_datoms: tuple[str, ...] = ()
+    referents_changed: int = 0
+    commitments_changed: int = 0
+    tasks_changed: int = 0
+
+
 class Thought(BaseModel):
     """One thing the speech model is told by something that is not the caller."""
 
@@ -69,6 +85,10 @@ class Thought(BaseModel):
     source: str
     text: str
     intent: Intent = Intent.KNOW
+    id: Optional[str] = None
+    state_root: Optional[str] = None
+    parent_root: Optional[str] = None
+    graph_delta: Optional[StateGraphDelta] = None
 
 
 #: One slot's tracks for one pass.
