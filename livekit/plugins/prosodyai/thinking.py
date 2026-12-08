@@ -3,9 +3,10 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic.alias_generators import to_camel
 
-from .tracks import Intent, StrEnum
+from .tracks import Intent, StateGraphDelta, StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +31,19 @@ class ToolDefinition(BaseModel):
 class ThoughtWrite(BaseModel):
     """The agent tells the speech model something, now."""
 
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
     type: Literal[ClientControlType.THOUGHT]
     #: The slot drops a thought whose id it already saw this session.
     id: Optional[str] = None
     text: str
     intent: Intent = Intent.KNOW
+    #: Authoritative Merkle-UUIDv5 state root from the semantic HAMT graph.
+    state_root: Optional[str] = None
+    #: Prior Merkle-UUIDv5 root this thought was derived from (for stale-root fencing).
+    parent_root: Optional[str] = None
+    #: Compact O(Delta) datom diff summary attached by the semantic Director.
+    graph_delta: Optional[StateGraphDelta] = None
 
 
 class ToolsUpdate(BaseModel):

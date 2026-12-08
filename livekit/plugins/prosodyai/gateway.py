@@ -1,36 +1,40 @@
-"""ProsodyAI gateway socket: connection, URL, protocol constants."""
+"""ProsodyAI gateway WebSocket transport: connection config and socket I/O only.
+
+Audio framing and Opus encoding/decoding live in :class:`OpusFrameCodec`
+(``frames.py``); this module owns only connection URL/auth resolution and raw
+WebSocket transport.
+"""
 
 from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import Annotated
+from urllib.parse import urlencode
 
 import numpy as np
 from opentelemetry.propagate import inject as inject_trace_context
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, StringConstraints
 from websockets.asyncio.client import ClientConnection, connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
-from .frames import GatewayAudio, GatewayControlFrame
+from .frames import (
+    FRAME_MS,
+    FRAME_SAMPLES,
+    SAMPLE_RATE,
+    AudioFrameCodec,
+    GatewayAudio,
+    GatewayControlFrame,
+    OpusFrameCodec,
+)
 from .wire import KIND_CONTROL
 
-if TYPE_CHECKING:
-    import sphn
-
-SAMPLE_RATE = 24_000
-FRAME_MS = 80
-FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000
 REALTIME_PATH = "/v1/realtime"
 API_KEY_HEADER = "x-api-key"
 CALL_BINDING_HEADER = "x-prosody-call-binding"
 DEFAULT_ORIGIN = "https://api.prosodyai.app"
 
-#: What a gateway restart looks like from a consumer: the live socket dropped
-#: (1012 on a deploy or reload), or a redial failed while the service came
-#: back. A caller holding a healthy room may re-dial on these; anything else
-#: is a real defect and must keep failing loudly.
 RECONNECTABLE_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionClosed,
     InvalidHandshake,
@@ -49,15 +53,46 @@ __all__ = [
     "GatewayConnection",
     "GatewayEnvError",
     "GatewaySession",
+    "SessionOptions",
     "gateway_ws_url",
 ]
+
+_NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class GatewayEnvError(RuntimeError):
     """The gateway connection settings are missing or contradictory."""
 
 
-def gateway_ws_url(*, base_url: str = DEFAULT_ORIGIN) -> str:
+class SessionOptions(BaseModel):
+    """Validated on-demand speech, listening, and reasoning component selection.
+
+    Forwarded on the ``/v1/realtime`` query string when not overridden by a
+    gateway-signed ``call_binding`` JWT.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    voice: _NonEmptyStr | None = None
+    capabilities: tuple[_NonEmptyStr, ...] = ()
+    reasoning_model: _NonEmptyStr | None = None
+
+    def query_params(self) -> dict[str, str]:
+        params: dict[str, str] = {}
+        if self.voice is not None:
+            params["voice"] = self.voice
+        if self.capabilities:
+            params["capabilities"] = ",".join(self.capabilities)
+        if self.reasoning_model is not None:
+            params["reasoning_model"] = self.reasoning_model
+        return params
+
+
+def gateway_ws_url(
+    *,
+    base_url: str = DEFAULT_ORIGIN,
+    options: SessionOptions | None = None,
+) -> str:
     origin = base_url.strip().rstrip("/")
     if origin.startswith("https://"):
         origin = "wss://" + origin[8:]
@@ -65,7 +100,12 @@ def gateway_ws_url(*, base_url: str = DEFAULT_ORIGIN) -> str:
         origin = "ws://" + origin[7:]
     if not origin.startswith(("ws://", "wss://")):
         raise GatewayEnvError(f"not an origin: {base_url!r}")
-    return origin + REALTIME_PATH
+    url = origin + REALTIME_PATH
+    if options is not None:
+        params = options.query_params()
+        if params:
+            url = f"{url}?{urlencode(params)}"
+    return url
 
 
 @dataclass(frozen=True)
@@ -81,6 +121,7 @@ class GatewayConnection:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
+        options: SessionOptions | None = None,
         env: Mapping[str, str] | None = None,
     ) -> "GatewayConnection":
         environ = os.environ if env is None else env
@@ -90,7 +131,10 @@ class GatewayConnection:
                 "No gateway API key was found: PROSODYAI_API_KEY is unset and no "
                 "api_key argument was passed; set the environment variable or pass api_key"
             )
-        return cls(url=gateway_ws_url(base_url=base_url or DEFAULT_ORIGIN), api_key=key)
+        return cls(
+            url=gateway_ws_url(base_url=base_url or DEFAULT_ORIGIN, options=options),
+            api_key=key,
+        )
 
     @property
     def headers(self) -> dict[str, str]:
@@ -98,37 +142,32 @@ class GatewayConnection:
 
 
 class GatewaySession:
-    """One ProsodyAI gateway socket."""
+    """One ProsodyAI gateway WebSocket over an injected ``AudioFrameCodec``."""
 
-    def __init__(self, *, url: str, api_key: str, call_binding: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        url: str,
+        api_key: str,
+        call_binding: str | None = None,
+        codec: AudioFrameCodec | None = None,
+    ) -> None:
         self._url = url
         self._api_key = api_key
-        # The gateway's signed word on whose call this is; a room's worker
-        # forwards it from the room dispatch and never reads it.
         self._call_binding = call_binding
+        self._codec: AudioFrameCodec = codec if codec is not None else OpusFrameCodec()
         self._connect_ctx = None
         self._socket: ClientConnection | None = None
-        self._writer: sphn.OpusStreamWriter | None = None
-        self._reader: sphn.OpusStreamReader | None = None
-        self._pending_uplink = np.zeros(0, dtype=np.float32)
 
     def _headers(self) -> dict[str, str]:
         headers = {API_KEY_HEADER: self._api_key}
         if self._call_binding:
             headers[CALL_BINDING_HEADER] = self._call_binding
-        # The caller's W3C trace context, when a tracer is running: the
-        # gateway's span for this socket then joins the room's trace.
         inject_trace_context(headers)
         return headers
 
     async def open(self) -> None:
-        try:
-            import sphn
-        except ImportError as exc:
-            raise RuntimeError(
-                "sphn is required for Opus bridging "
-                "(pip install 'livekit-plugins-prosodyai[duplex]')"
-            ) from exc
+        self._codec.reset()
         connect_ctx = ws_connect(
             self._url,
             additional_headers=self._headers(),
@@ -136,58 +175,38 @@ class GatewaySession:
             open_timeout=120.0,
             ping_interval=None,
         )
-        socket = await connect_ctx.__aenter__()
-        self._socket = socket
+        self._socket = await connect_ctx.__aenter__()
         self._connect_ctx = connect_ctx
-        self._writer = sphn.OpusStreamWriter(SAMPLE_RATE)
-        self._reader = sphn.OpusStreamReader(SAMPLE_RATE)
-        self._pending_uplink = np.zeros(0, dtype=np.float32)
 
     async def send_control(self, control: BaseModel) -> None:
-        """One thinking-track message for the call: a thought, tools, or what a
-        tool returned."""
+        """Send one thinking-track control message on the open socket."""
         socket = self._socket
         if socket is None:
             return
         await socket.send(bytes([KIND_CONTROL]) + control.model_dump_json().encode("utf-8"))
 
     async def send_audio(self, samples: np.ndarray) -> None:
-        socket, writer = self._socket, self._writer
-        if socket is None or writer is None:
+        socket = self._socket
+        if socket is None:
             return
-        self._pending_uplink = np.concatenate([self._pending_uplink, samples])
-        while self._pending_uplink.shape[0] >= FRAME_SAMPLES:
-            block = self._pending_uplink[:FRAME_SAMPLES]
-            self._pending_uplink = self._pending_uplink[FRAME_SAMPLES:]
-            packet = writer.append_pcm(block)
-            if packet:
-                await socket.send(bytes([GatewayAudio.KIND]) + packet)
+        for frame in self._codec.encode_pcm(samples):
+            await socket.send(frame)
 
     async def receive(self) -> AsyncIterator[GatewayAudio | GatewayControlFrame]:
-        socket, reader = self._socket, self._reader
-        if socket is None or reader is None:
+        socket = self._socket
+        if socket is None:
             return
         async for message in socket:
             if isinstance(message, str) or not message:
                 continue
-            kind = message[0]
-            payload = message[1:]
-            if kind == GatewayAudio.KIND:
-                pcm = reader.append_bytes(payload)
-                if pcm is None or pcm.size == 0:
-                    continue
-                yield GatewayAudio(samples=np.asarray(pcm, dtype=np.float32).reshape(-1))
-                continue
-            yield GatewayControlFrame(
-                kind=kind,
-                payload=b"" if kind == GatewayControlFrame.HANDSHAKE else payload,
-            )
+            decoded = self._codec.decode_frame(message)
+            if decoded is not None:
+                yield decoded
 
     async def close(self) -> None:
         connect_ctx, self._connect_ctx = self._connect_ctx, None
         self._socket = None
-        self._writer = None
-        self._reader = None
-        self._pending_uplink = np.zeros(0, dtype=np.float32)
+        if hasattr(self._codec, "close"):
+            self._codec.close()
         if connect_ctx is not None:
             await connect_ctx.__aexit__(None, None, None)
