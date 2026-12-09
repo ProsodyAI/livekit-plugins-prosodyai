@@ -99,7 +99,9 @@ class Score:
         rows: list[dict[Track, Any] | None] = [None if f is None else dict(f) for f in frames]
         for stage in self._order:
             given = [
-                {t: r[t] for t in stage.reads} if r is not None and stage.reads <= r.keys() else None
+                {t: r[t] for t in stage.reads}
+                if r is not None and stage.reads <= r.keys()
+                else None
                 for r in rows
             ]
             if not any(f is not None for f in given):
@@ -137,7 +139,9 @@ def _ordered(stages: Sequence[Stage], inputs: frozenset[Track]) -> tuple[Stage, 
             )
         ]
         if not ready:
-            missing = sorted(t.value for s in pending for t in s.reads - available - {Track.THINKING})
+            missing = sorted(
+                t.value for s in pending for t in s.reads - available - {Track.THINKING}
+            )
             raise ScoreError(f"nothing provides: {', '.join(missing) or 'a thinking order'}")
         for stage in ready:
             ordered.append(stage)

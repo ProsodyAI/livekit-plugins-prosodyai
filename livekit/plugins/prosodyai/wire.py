@@ -41,7 +41,11 @@ def _is_optional(annotation: Any) -> bool:
 
 
 def _unwrap_optional(annotation: Any) -> Any:
-    return next(a for a in get_args(annotation) if a is not type(None)) if _is_optional(annotation) else annotation
+    return (
+        next(a for a in get_args(annotation) if a is not type(None))
+        if _is_optional(annotation)
+        else annotation
+    )
 
 
 def _coerce_item(annotation: Any, item: Any, key: str, owner: str) -> Any:
@@ -61,7 +65,9 @@ def _coerce(annotation: Any, value: Any, key: str, owner: str) -> Any:
         return annotation(str(value))
     if get_origin(annotation) is tuple:
         inner = get_args(annotation)[0]
-        return tuple(p for p in (_coerce_item(inner, i, key, owner) for i in value) if p is not None)
+        return tuple(
+            p for p in (_coerce_item(inner, i, key, owner) for i in value) if p is not None
+        )
     if get_origin(annotation) in (dict, collections.abc.Mapping):
         if not isinstance(value, Mapping):
             raise ValueError(f"{owner} field {key!r} must be an object")

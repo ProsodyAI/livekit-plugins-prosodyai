@@ -400,7 +400,19 @@ class BundleDispatch(Protocol):
 
 
 for _recursive in (
-    Effect, FnType, ProdType, EffType, SemType, VarTerm, ConstTerm, LitTerm,
-    LamTerm, AppTerm, SumTerm, PairTerm, ProjTerm, SemTerm,
+    Effect,
+    FnType,
+    ProdType,
+    EffType,
+    SemType,
+    VarTerm,
+    ConstTerm,
+    LitTerm,
+    LamTerm,
+    AppTerm,
+    SumTerm,
+    PairTerm,
+    ProjTerm,
+    SemTerm,
 ):
     _recursive.model_rebuild()

@@ -49,13 +49,19 @@ class FlatComposite(BaseModel):
         if not cls._FLAT_PARTS or not isinstance(data, Mapping):
             return data
         key_map, _, direct = cls._part_index()
-        part_keys = {k: p for p in cls._FLAT_PARTS for k in ((p, cls.model_fields[p].alias) if cls.model_fields[p].alias else (p,))}
+        part_keys = {
+            k: p
+            for p in cls._FLAT_PARTS
+            for k in ((p, cls.model_fields[p].alias) if cls.model_fields[p].alias else (p,))
+        }
         out: dict[str, Any] = {}
         buckets: dict[str, dict[str, Any]] = {p: {} for p in cls._FLAT_PARTS}
         for k, v in data.items():
             if k in direct:
                 out[k] = v
-            elif k in part_keys and isinstance(v, (Mapping, cls.model_fields[part_keys[k]].annotation)):
+            elif k in part_keys and isinstance(
+                v, (Mapping, cls.model_fields[part_keys[k]].annotation)
+            ):
                 out[part_keys[k]] = v
             elif k in key_map:
                 buckets[key_map[k]][k] = v
@@ -63,30 +69,42 @@ class FlatComposite(BaseModel):
                 out[k] = v
         for part, bucket in buckets.items():
             if part in out and bucket:
-                base = out[part].model_dump() if isinstance(out[part], BaseModel) else dict(out[part])
+                base = (
+                    out[part].model_dump() if isinstance(out[part], BaseModel) else dict(out[part])
+                )
                 out[part] = {**base, **bucket}
             elif part not in out and (bucket or cls.model_fields[part].is_required()):
                 out[part] = bucket
         return out
 
     @model_serializer(mode="wrap")
-    def _serialize_flat(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> dict[str, Any]:
+    def _serialize_flat(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
         raw = handler(self)
         if not self._FLAT_PARTS or not isinstance(raw, dict):
             return raw
-        part_names = set(self._FLAT_PARTS) | {a for p in self._FLAT_PARTS if (a := type(self).model_fields[p].alias)}
+        part_names = set(self._FLAT_PARTS) | {
+            a for p in self._FLAT_PARTS if (a := type(self).model_fields[p].alias)
+        }
         flat: dict[str, Any] = {}
         for k, v in raw.items():
             flat.update(v) if (k in part_names and isinstance(v, dict)) else flat.__setitem__(k, v)
         return flat
 
     def __getattr__(self, name: str) -> Any:
-        if not name.startswith("_") and self._FLAT_PARTS and (part := type(self)._part_index()[1].get(name)):
+        if (
+            not name.startswith("_")
+            and self._FLAT_PARTS
+            and (part := type(self)._part_index()[1].get(name))
+        ):
             return getattr(object.__getattribute__(self, part), name)
         return super().__getattr__(name)
 
     @classmethod
-    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> dict[str, Any]:
+    def __get_pydantic_json_schema__(
+        cls, core_schema: Any, handler: GetJsonSchemaHandler
+    ) -> dict[str, Any]:
         schema = handler(core_schema)
         if not cls._FLAT_PARTS:
             return schema
@@ -94,7 +112,9 @@ class FlatComposite(BaseModel):
         props = resolved.get("properties")
         if not isinstance(props, dict):
             return schema
-        part_keys = {cls.model_fields[p].alias or p for p in cls._FLAT_PARTS if p in cls.model_fields} | set(cls._FLAT_PARTS)
+        part_keys = {
+            cls.model_fields[p].alias or p for p in cls._FLAT_PARTS if p in cls.model_fields
+        } | set(cls._FLAT_PARTS)
         flat_props: dict[str, Any] = {}
         flat_req = [r for r in resolved.get("required", []) if r not in part_keys]
         for k, prop in props.items():
@@ -374,12 +394,30 @@ class Transcript(_Wire):
 
 
 SlotControl = Union[
-    SlotConfigure, SlotAdmitted, SlotRefused, ToolCall, ToolGate, Firing,
-    SlotUsage, SlotBundle, SlotDropped, SlotDegraded, AgentText, ThoughtDone,
-    SayCancel, DirectiveRead, SlotEnd, ReasonRequest, ReasonDelta, ReasonDone,
-    ReasonError, ReasonCancel,
+    SlotConfigure,
+    SlotAdmitted,
+    SlotRefused,
+    ToolCall,
+    ToolGate,
+    Firing,
+    SlotUsage,
+    SlotBundle,
+    SlotDropped,
+    SlotDegraded,
+    AgentText,
+    ThoughtDone,
+    SayCancel,
+    DirectiveRead,
+    SlotEnd,
+    ReasonRequest,
+    ReasonDelta,
+    ReasonDone,
+    ReasonError,
+    ReasonCancel,
 ]
-_SLOT_CONTROL: TypeAdapter[SlotControl] = TypeAdapter(Annotated[SlotControl, Field(discriminator="type")])
+_SLOT_CONTROL: TypeAdapter[SlotControl] = TypeAdapter(
+    Annotated[SlotControl, Field(discriminator="type")]
+)
 
 
 def parse_slot_control(body: bytes) -> SlotControl | None:
