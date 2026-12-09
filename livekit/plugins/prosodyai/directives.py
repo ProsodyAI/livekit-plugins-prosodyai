@@ -1,24 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Mapping, Optional, Protocol, Sequence, TypeVar
+from typing import Annotated, Any, ClassVar, Mapping, Protocol, Sequence, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from pydantic.alias_generators import to_camel
+from pydantic import BaseModel, Field, model_validator
 
-from .slot import TenancyLevel
+from .slot import TenancyLevel, _Wire
 from .tracks import StrEnum
 
 Int32 = Annotated[int, Field(ge=-(2**31), le=2**31 - 1)]
-
 _Case = TypeVar("_Case", bound=StrEnum)
-
-
-class _Wire(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
-
-    def json_bytes(self) -> bytes:
-        return self.model_dump_json(by_alias=True, exclude_none=True).encode()
 
 
 def _present(model: BaseModel, cases: type[_Case]) -> list[_Case]:
@@ -28,6 +19,18 @@ def _present(model: BaseModel, cases: type[_Case]) -> list[_Case]:
 def _exactly_one(model: BaseModel, cases: type[_Case]) -> None:
     if len(_present(model, cases)) != 1:
         raise ValueError(f"exactly one of {', '.join(cases)} must be set")
+
+
+class _OneOf(_Wire):
+    _CASES: ClassVar[type[StrEnum]]
+
+    @model_validator(mode="after")
+    def _validate_one(self) -> _OneOf:
+        _exactly_one(self, self._CASES)
+        return self
+
+    def _active_case(self) -> Any:
+        return _present(self, self._CASES)[0]
 
 
 class EffectKind(StrEnum):
@@ -86,20 +89,14 @@ class EffType(_Wire):
     arg: SemType
 
 
-class SemType(_Wire):
-    basic: Optional[BasicType] = None
-    fn: Optional[FnType] = None
-    prod: Optional[ProdType] = None
-    eff: Optional[EffType] = None
+class SemType(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = SemTypeKind
+    basic: BasicType | None = None
+    fn: FnType | None = None
+    prod: ProdType | None = None
+    eff: EffType | None = None
 
-    @model_validator(mode="after")
-    def _one_kind(self) -> SemType:
-        _exactly_one(self, SemTypeKind)
-        return self
-
-    @property
-    def kind(self) -> SemTypeKind:
-        return _present(self, SemTypeKind)[0]
+    kind = property(_OneOf._active_case)
 
 
 class VarTerm(_Wire):
@@ -112,20 +109,14 @@ class ConstTerm(_Wire):
     ty: SemType
 
 
-class LitTerm(_Wire):
-    boolean: Optional[bool] = None
-    integer: Optional[Int32] = None
-    text: Optional[str] = None
+class LitTerm(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = LitTermValue
+    boolean: bool | None = None
+    integer: Int32 | None = None
+    text: str | None = None
     ty: SemType
 
-    @model_validator(mode="after")
-    def _one_value(self) -> LitTerm:
-        _exactly_one(self, LitTermValue)
-        return self
-
-    @property
-    def value(self) -> LitTermValue:
-        return _present(self, LitTermValue)[0]
+    value = property(_OneOf._active_case)
 
 
 class LamTerm(_Wire):
@@ -152,25 +143,19 @@ class ProjTerm(_Wire):
     of: SemTerm
 
 
-class SemTerm(_Wire):
-    var: Optional[VarTerm] = None
-    constant: Optional[ConstTerm] = None
-    lit: Optional[LitTerm] = None
-    lam: Optional[LamTerm] = None
-    app: Optional[AppTerm] = None
-    sum: Optional[SumTerm] = None
-    pair: Optional[PairTerm] = None
-    fst: Optional[ProjTerm] = None
-    snd: Optional[ProjTerm] = None
+class SemTerm(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = SemTermKind
+    var: VarTerm | None = None
+    constant: ConstTerm | None = None
+    lit: LitTerm | None = None
+    lam: LamTerm | None = None
+    app: AppTerm | None = None
+    sum: SumTerm | None = None
+    pair: PairTerm | None = None
+    fst: ProjTerm | None = None
+    snd: ProjTerm | None = None
 
-    @model_validator(mode="after")
-    def _one_kind(self) -> SemTerm:
-        _exactly_one(self, SemTermKind)
-        return self
-
-    @property
-    def kind(self) -> SemTermKind:
-        return _present(self, SemTermKind)[0]
+    kind = property(_OneOf._active_case)
 
 
 class LexicalEntry(_Wire):
@@ -252,19 +237,13 @@ class Readback(_Wire):
     entity: Entity
 
 
-class Before(_Wire):
-    readback: Optional[Readback] = None
-    caller: Optional[Situation] = None
+class Before(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = BeforeFirst
+    readback: Readback | None = None
+    caller: Situation | None = None
     tool: str
 
-    @model_validator(mode="after")
-    def _one_first(self) -> Before:
-        _exactly_one(self, BeforeFirst)
-        return self
-
-    @property
-    def first(self) -> BeforeFirst:
-        return _present(self, BeforeFirst)[0]
+    first = property(_OneOf._active_case)
 
 
 class Never(_Wire):
@@ -275,26 +254,20 @@ class Always(_Wire):
     text: str
 
 
-class Directive(_Wire):
+class Directive(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = DirectiveKind
     id: str = ""
     version: Int32 = 0
     scope: TenancyLevel = TenancyLevel.ACCOUNT
-    updated: Optional[datetime] = None
-    say: Optional[Say] = None
-    know: Optional[Know] = None
-    form: Optional[Form] = None
-    before: Optional[Before] = None
-    never: Optional[Never] = None
-    always: Optional[Always] = None
+    updated: datetime | None = None
+    say: Say | None = None
+    know: Know | None = None
+    form: Form | None = None
+    before: Before | None = None
+    never: Never | None = None
+    always: Always | None = None
 
-    @model_validator(mode="after")
-    def _one_kind(self) -> Directive:
-        _exactly_one(self, DirectiveKind)
-        return self
-
-    @property
-    def kind(self) -> DirectiveKind:
-        return _present(self, DirectiveKind)[0]
+    kind = property(_OneOf._active_case)
 
     def situations(self) -> tuple[Situation, ...]:
         if self.say is not None:
@@ -320,19 +293,28 @@ class LabelMetrics(_Wire):
     threshold: float = 0.0
 
 
-class Bundle(_Wire):
+class BundleHeader(_Wire):
     id: str
     organization: str = ""
     account: str
     status: BundleStatus
     directives: tuple[DirectiveRef, ...] = ()
+
+
+class BundleBuild(_Wire):
     engine: str = ""
     encoder: str = ""
     job: str = ""
     metrics: tuple[LabelMetrics, ...] = ()
     failure: str = ""
-    created: Optional[datetime] = None
-    ready: Optional[datetime] = None
+    created: datetime | None = None
+    ready: datetime | None = None
+
+
+class Bundle(_Wire):
+    _FLAT_PARTS: ClassVar[tuple[str, ...]] = ("header", "build")
+    header: BundleHeader
+    build: BundleBuild = Field(default_factory=BundleBuild)
 
 
 class BundleManifest(_Wire):
@@ -350,7 +332,7 @@ class BundleManifest(_Wire):
 class PutDirectiveRequest(_Wire):
     account_id: str = ""
     directive: Directive
-    expected_version: Optional[Int32] = None
+    expected_version: Int32 | None = None
 
 
 class PutDirectiveResponse(_Wire):
