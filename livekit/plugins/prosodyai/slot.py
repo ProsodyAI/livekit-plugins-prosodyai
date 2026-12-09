@@ -220,10 +220,20 @@ class ReasonDone(_Wire):
     finish: str = ""
 
 
+class ReasonErrorCode(StrEnum):
+    """Closed family of reasoning failure codes emitted on ``ReasonError`` frames."""
+
+    UNAVAILABLE = "unavailable"
+    DUPLICATE = "duplicate"
+    BUSY = "busy"
+    CANCELLED = "cancelled"
+    UNREACHABLE = "unreachable"
+
+
 class ReasonError(_Wire):
     type: Literal[SlotControlType.REASON_ERROR] = SlotControlType.REASON_ERROR
     id: str
-    code: str
+    code: ReasonErrorCode | str
     message: str = ""
 
 
