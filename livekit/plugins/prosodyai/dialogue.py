@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, ClassVar
 
-from pydantic import AwareDatetime, Field, PlainSerializer, model_validator
+from pydantic import AwareDatetime, Field, PlainSerializer
 
-from .directives import Form, Int32, Lexicon, SemTerm, Situation, _exactly_one, _present, _Wire
+from .directives import Form, Int32, Lexicon, SemTerm, Situation, _OneOf, _Wire
 from .tracks import StrEnum
 
 Int64 = Annotated[
@@ -202,45 +202,45 @@ class Prominence(_Wire):
 
 
 class Prosody(_Wire):
-    terminal: Optional[Terminal] = None
+    terminal: Terminal | None = None
     prominence: tuple[Prominence, ...] = ()
-    floor: Optional[Floor] = None
+    floor: Floor | None = None
     delta: float = 0.0
 
 
 class Presupposition(_Wire):
     id: str = ""
-    content: Optional[SemTerm] = None
-    binding: Optional[Binding] = None
+    content: SemTerm | None = None
+    binding: Binding | None = None
     antecedent: str = ""
 
 
 class Move(_Wire):
     id: str = ""
-    force: Optional[Force] = None
-    content: Optional[SemTerm] = None
+    force: Force | None = None
+    content: SemTerm | None = None
     referents: tuple[str, ...] = ()
     presuppositions: tuple[Presupposition, ...] = ()
-    relation: Optional[Relation] = None
+    relation: Relation | None = None
     target: str = ""
-    evidence: Optional[Evidence] = None
+    evidence: Evidence | None = None
 
 
 class Utterance(_Wire):
     id: str = ""
-    speaker: Optional[Participant] = None
-    span: Optional[Span] = None
-    prosody: Optional[Prosody] = None
+    speaker: Participant | None = None
+    span: Span | None = None
+    prosody: Prosody | None = None
     readings: tuple[Move, ...] = ()
     chosen: str = ""
 
 
 class Commitment(_Wire):
     id: str = ""
-    proposition: Optional[SemTerm] = None
-    by: Optional[Participant] = None
+    proposition: SemTerm | None = None
+    by: Participant | None = None
     move: str = ""
-    grounding: Optional[Grounding] = None
+    grounding: Grounding | None = None
     session: str = ""
 
 
@@ -250,35 +250,35 @@ class Realization(_Wire):
 
 class Answer(_Wire):
     move: str = ""
-    proposition: Optional[SemTerm] = None
-    answerhood: Optional[Answerhood] = None
-    realization: Optional[Realization] = None
+    proposition: SemTerm | None = None
+    answerhood: Answerhood | None = None
+    realization: Realization | None = None
 
 
 class Issue(_Wire):
     id: str = ""
-    question: Optional[SemTerm] = None
-    owner: Optional[Participant] = None
+    question: SemTerm | None = None
+    owner: Participant | None = None
     raised: str = ""
     parent: str = ""
-    status: Optional[IssueStatus] = None
+    status: IssueStatus | None = None
     answers: tuple[Answer, ...] = ()
 
 
 class Mention(_Wire):
     utterance: str = ""
-    span: Optional[Span] = None
+    span: Span | None = None
 
 
 class Referent(_Wire):
     id: str = ""
     kind: str = ""
-    value: Optional[SemTerm] = None
+    value: SemTerm | None = None
     introduced: str = ""
     mentions: tuple[Mention, ...] = ()
     rank: Int32 = 0
-    grounding: Optional[Grounding] = None
-    presented: Optional[Participant] = None
+    grounding: Grounding | None = None
+    presented: Participant | None = None
     dictated: bool = False
     session: str = ""
 
@@ -286,11 +286,11 @@ class Referent(_Wire):
 class Grounded(_Wire):
     referent: str = ""
     kind: str = ""
-    grounding: Optional[Grounding] = None
+    grounding: Grounding | None = None
 
 
 class Established(_Wire):
-    proposition: Optional[SemTerm] = None
+    proposition: SemTerm | None = None
 
 
 class Resolved(_Wire):
@@ -301,20 +301,14 @@ class Completed(_Wire):
     task: str = ""
 
 
-class Requirement(_Wire):
-    grounded: Optional[Grounded] = None
-    established: Optional[Established] = None
-    resolved: Optional[Resolved] = None
-    completed: Optional[Completed] = None
+class Requirement(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = RequirementNeed
+    grounded: Grounded | None = None
+    established: Established | None = None
+    resolved: Resolved | None = None
+    completed: Completed | None = None
 
-    @model_validator(mode="after")
-    def _one_need(self) -> Requirement:
-        _exactly_one(self, RequirementNeed)
-        return self
-
-    @property
-    def need(self) -> RequirementNeed:
-        return _present(self, RequirementNeed)[0]
+    need = property(_OneOf._active_case)
 
 
 class Argument(_Wire):
@@ -324,10 +318,10 @@ class Argument(_Wire):
 
 class Task(_Wire):
     id: str = ""
-    owner: Optional[Participant] = None
-    property: Optional[SemTerm] = None
+    owner: Participant | None = None
+    property: SemTerm | None = None
     source: str = ""
-    status: Optional[TaskStatus] = None
+    status: TaskStatus | None = None
     requirements: tuple[Requirement, ...] = ()
     tool: str = ""
     arguments: tuple[Argument, ...] = ()
@@ -335,94 +329,101 @@ class Task(_Wire):
 
 class Observation(_Wire):
     id: str = ""
-    source: Optional[Source] = None
+    source: Source | None = None
     origin: str = ""
-    content: Optional[SemTerm] = None
-    raw: Optional[dict[str, Any]] = None
-    at: Optional[AwareDatetime] = None
+    content: SemTerm | None = None
+    raw: dict[str, Any] | None = None
+    at: AwareDatetime | None = None
     issue: str = ""
 
 
-class State(_Wire):
+class StateHeader(_Wire):
     call: str = ""
     version: Int64 = 0
+    updated: AwareDatetime | None = None
+    session: str = ""
+
+
+class StateRecords(_Wire):
     commitments: tuple[Commitment, ...] = ()
     table: tuple[Issue, ...] = ()
     tasks: tuple[Task, ...] = ()
     referents: tuple[Referent, ...] = ()
     pending: tuple[Presupposition, ...] = ()
+
+
+class StateActivity(_Wire):
     utterances: tuple[Utterance, ...] = ()
     observations: tuple[Observation, ...] = ()
-    floor: Optional[Participant] = None
+    floor: Participant | None = None
     awaiting: tuple[str, ...] = ()
-    updated: Optional[AwareDatetime] = None
-    session: str = ""
+
+
+class State(_Wire):
+    _FLAT_PARTS: ClassVar[tuple[str, ...]] = ("header", "records", "activity")
+    header: StateHeader = Field(default_factory=StateHeader)
+    records: StateRecords = Field(default_factory=StateRecords)
+    activity: StateActivity = Field(default_factory=StateActivity)
 
 
 class Entails(_Wire):
-    situation: Optional[SemTerm] = None
-    scope: Optional[Scope] = None
+    situation: SemTerm | None = None
+    scope: Scope | None = None
 
 
 class IssueIs(_Wire):
-    question: Optional[SemTerm] = None
-    status: Optional[IssueStatus] = None
+    question: SemTerm | None = None
+    status: IssueStatus | None = None
 
 
 class TaskIs(_Wire):
-    property: Optional[SemTerm] = None
-    status: Optional[TaskStatus] = None
+    property: SemTerm | None = None
+    status: TaskStatus | None = None
 
 
 class ReferentIs(_Wire):
     kind: str = ""
-    grounding: Optional[Grounding] = None
+    grounding: Grounding | None = None
 
 
 class ProsodyIs(_Wire):
-    terminal: Optional[Terminal] = None
-    floor: Optional[Floor] = None
+    terminal: Terminal | None = None
+    floor: Floor | None = None
     delta: float = 0.0
 
 
 class FloorIs(_Wire):
-    holder: Optional[Participant] = None
+    holder: Participant | None = None
 
 
 class Conditions(_Wire):
     conditions: tuple[Condition, ...] = ()
 
 
-class Condition(_Wire):
-    entails: Optional[Entails] = None
-    issue: Optional[IssueIs] = None
-    task: Optional[TaskIs] = None
-    referent: Optional[ReferentIs] = None
-    prosody: Optional[ProsodyIs] = None
-    floor: Optional[FloorIs] = None
-    force: Optional[Force] = None
-    all: Optional[Conditions] = None
-    any: Optional[Conditions] = None
-    negated: Optional[Condition] = None
+class Condition(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = ConditionTest
+    entails: Entails | None = None
+    issue: IssueIs | None = None
+    task: TaskIs | None = None
+    referent: ReferentIs | None = None
+    prosody: ProsodyIs | None = None
+    floor: FloorIs | None = None
+    force: Force | None = None
+    all: Conditions | None = None
+    any: Conditions | None = None
+    negated: Condition | None = None
 
-    @model_validator(mode="after")
-    def _one_test(self) -> Condition:
-        _exactly_one(self, ConditionTest)
-        return self
-
-    @property
-    def test(self) -> ConditionTest:
-        return _present(self, ConditionTest)[0]
+    test = property(_OneOf._active_case)
 
 
 class Inject(_Wire):
-    delivery: Optional[Delivery] = None
-    content: Optional[SemTerm] = None
-    realization: Optional[Realization] = None
+    delivery: Delivery | None = None
+    content: SemTerm | None = None
+    realization: Realization | None = None
 
 
 class Ask(_Wire):
-    question: Optional[SemTerm] = None
+    question: SemTerm | None = None
 
 
 class Ground(_Wire):
@@ -445,7 +446,7 @@ class Cede(_Wire):
 
 
 class Resolve(_Wire):
-    question: Optional[SemTerm] = None
+    question: SemTerm | None = None
     sources: tuple[Source, ...] = ()
 
 
@@ -458,22 +459,16 @@ class PhoneTransfer(_Wire):
     number: str = ""
 
 
-class Handoff(_Wire):
-    sip: Optional[SipTransfer] = None
-    phone: Optional[PhoneTransfer] = None
+class Handoff(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = HandoffTarget
+    sip: SipTransfer | None = None
+    phone: PhoneTransfer | None = None
 
-    @model_validator(mode="after")
-    def _one_target(self) -> Handoff:
-        _exactly_one(self, HandoffTarget)
-        return self
-
-    @property
-    def target(self) -> HandoffTarget:
-        return _present(self, HandoffTarget)[0]
+    target = property(_OneOf._active_case)
 
 
 class Push(_Wire):
-    question: Optional[SemTerm] = None
+    question: SemTerm | None = None
     parent: str = ""
 
 
@@ -481,26 +476,20 @@ class Drop(_Wire):
     issue: str = ""
 
 
-class Action(_Wire):
-    inject: Optional[Inject] = None
-    ask: Optional[Ask] = None
-    ground: Optional[Ground] = None
-    perform: Optional[Perform] = None
-    forbid: Optional[Forbid] = None
-    cede: Optional[Cede] = None
-    resolve: Optional[Resolve] = None
-    handoff: Optional[Handoff] = None
-    push: Optional[Push] = None
-    drop: Optional[Drop] = None
+class Action(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = ActionAct
+    inject: Inject | None = None
+    ask: Ask | None = None
+    ground: Ground | None = None
+    perform: Perform | None = None
+    forbid: Forbid | None = None
+    cede: Cede | None = None
+    resolve: Resolve | None = None
+    handoff: Handoff | None = None
+    push: Push | None = None
+    drop: Drop | None = None
 
-    @model_validator(mode="after")
-    def _one_act(self) -> Action:
-        _exactly_one(self, ActionAct)
-        return self
-
-    @property
-    def act(self) -> ActionAct:
-        return _present(self, ActionAct)[0]
+    act = property(_OneOf._active_case)
 
 
 class Rule(_Wire):
@@ -515,7 +504,7 @@ class Rule(_Wire):
 
 class Goal(_Wire):
     id: str = ""
-    question: Optional[SemTerm] = None
+    question: SemTerm | None = None
     parent: str = ""
 
 
@@ -527,22 +516,22 @@ class DialoguePolicy(_Wire):
     rules: tuple[Rule, ...] = ()
     standing: tuple[Task, ...] = ()
     lexicon: str = ""
-    updated: Optional[AwareDatetime] = None
+    updated: AwareDatetime | None = None
     forms: tuple[Form, ...] = ()
     situations: tuple[Situation, ...] = ()
 
 
 class Candidate(_Wire):
     id: str = ""
-    action: Optional[Action] = None
+    action: Action | None = None
     rule: str = ""
 
 
 class Judgment(_Wire):
     candidate: str = ""
-    verdict: Optional[Verdict] = None
+    verdict: Verdict | None = None
     objections: tuple[Objection, ...] = ()
-    answerhood: Optional[Answerhood] = None
+    answerhood: Answerhood | None = None
     support: tuple[str, ...] = ()
 
 
@@ -554,7 +543,7 @@ class Selection(_Wire):
 
 class TaskChange(_Wire):
     task: str = ""
-    status: Optional[TaskStatus] = None
+    status: TaskStatus | None = None
 
 
 class Delivered(_Wire):
@@ -562,7 +551,7 @@ class Delivered(_Wire):
     frame: Int32 = 0
     spoken: Int32 = 0
     total: Int32 = 0
-    outcome: Optional[DeliveryOutcome] = None
+    outcome: DeliveryOutcome | None = None
 
 
 class SlotSession(_Wire):
@@ -572,43 +561,46 @@ class SlotSession(_Wire):
 
 class DialogueStateDelta(_Wire):
     version: Int64 = 0
-    changed: Optional[State] = None
+    changed: State | None = None
     removed: tuple[str, ...] = ()
     table: tuple[str, ...] = ()
     floor_changed: bool = False
     awaiting_changed: bool = False
 
 
-class Transition(_Wire):
+class TransitionMeta(_Wire):
     seq: Int64 = 0
-    at: Optional[AwareDatetime] = None
-    utterance: Optional[Utterance] = None
-    observation: Optional[Observation] = None
-    selection: Optional[Selection] = None
-    task: Optional[TaskChange] = None
-    policy: Optional[DialoguePolicy] = None
-    delivered: Optional[Delivered] = None
-    slot_session: Optional[SlotSession] = None
+    at: AwareDatetime | None = None
     rules: tuple[str, ...] = ()
-    delta: Optional[DialogueStateDelta] = None
+    delta: DialogueStateDelta | None = None
 
-    @model_validator(mode="after")
-    def _one_cause(self) -> Transition:
-        _exactly_one(self, TransitionCause)
-        return self
 
-    @property
-    def cause(self) -> TransitionCause:
-        return _present(self, TransitionCause)[0]
+class TransitionPayload(_Wire):
+    utterance: Utterance | None = None
+    observation: Observation | None = None
+    selection: Selection | None = None
+    task: TaskChange | None = None
+    policy: DialoguePolicy | None = None
+    delivered: Delivered | None = None
+    slot_session: SlotSession | None = None
+
+
+class Transition(_OneOf):
+    _CASES: ClassVar[type[StrEnum]] = TransitionCause
+    _FLAT_PARTS: ClassVar[tuple[str, ...]] = ("meta", "payload")
+    meta: TransitionMeta = Field(default_factory=TransitionMeta)
+    payload: TransitionPayload = Field(default_factory=TransitionPayload)
+
+    cause = property(_OneOf._active_case)
 
 
 class ResolveRequest(_Wire):
     call: str = ""
-    issue: Optional[Issue] = None
+    issue: Issue | None = None
     ground: tuple[Commitment, ...] = ()
     referents: tuple[Referent, ...] = ()
     observations: tuple[Observation, ...] = ()
-    lexicon: Optional[Lexicon] = None
+    lexicon: Lexicon | None = None
 
 
 class ResolveResponse(_Wire):
@@ -619,11 +611,11 @@ class ResolveResponse(_Wire):
 
 class PutPolicyRequest(_Wire):
     account: str = ""
-    policy: Optional[DialoguePolicy] = None
+    policy: DialoguePolicy | None = None
 
 
 class PutPolicyResponse(_Wire):
-    policy: Optional[DialoguePolicy] = None
+    policy: DialoguePolicy | None = None
 
 
 class GetPolicyRequest(_Wire):
@@ -633,7 +625,7 @@ class GetPolicyRequest(_Wire):
 
 
 class GetPolicyResponse(_Wire):
-    policy: Optional[DialoguePolicy] = None
+    policy: DialoguePolicy | None = None
 
 
 class GetCallStateRequest(_Wire):
@@ -641,7 +633,7 @@ class GetCallStateRequest(_Wire):
 
 
 class GetCallStateResponse(_Wire):
-    state: Optional[State] = None
+    state: State | None = None
 
 
 class ListTransitionsRequest(_Wire):

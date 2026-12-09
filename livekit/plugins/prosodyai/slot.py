@@ -4,15 +4,115 @@ import base64
 import json
 import secrets
 import time
-from typing import Annotated, Any, Literal, Optional, Protocol, Sequence, Union
+from typing import Annotated, Any, ClassVar, Literal, Mapping, Protocol, Sequence, Union
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetJsonSchemaHandler,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    ValidationError,
+    model_serializer,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from .tracks import StrEnum, Thought
 
 
-class _Wire(BaseModel):
+class FlatComposite(BaseModel):
+    """Composes sub-models while preserving a flat JSON wire schema and attribute access."""
+
+    _FLAT_PARTS: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def _part_index(cls) -> tuple[dict[str, str], dict[str, str], set[str]]:
+        key_map: dict[str, str] = {}
+        attr_map: dict[str, str] = {}
+        direct: set[str] = set()
+        for fname, finfo in cls.model_fields.items():
+            if fname in cls._FLAT_PARTS:
+                for sname, sinfo in finfo.annotation.model_fields.items():
+                    attr_map[sname] = key_map[sname] = fname
+                    if sinfo.alias:
+                        key_map[sinfo.alias] = fname
+            else:
+                direct.update((fname, finfo.alias) if finfo.alias else (fname,))
+        return key_map, attr_map, direct
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unpack_flat(cls, data: Any) -> Any:
+        if not cls._FLAT_PARTS or not isinstance(data, Mapping):
+            return data
+        key_map, _, direct = cls._part_index()
+        part_keys = {k: p for p in cls._FLAT_PARTS for k in ((p, cls.model_fields[p].alias) if cls.model_fields[p].alias else (p,))}
+        out: dict[str, Any] = {}
+        buckets: dict[str, dict[str, Any]] = {p: {} for p in cls._FLAT_PARTS}
+        for k, v in data.items():
+            if k in direct:
+                out[k] = v
+            elif k in part_keys and isinstance(v, (Mapping, cls.model_fields[part_keys[k]].annotation)):
+                out[part_keys[k]] = v
+            elif k in key_map:
+                buckets[key_map[k]][k] = v
+            else:
+                out[k] = v
+        for part, bucket in buckets.items():
+            if part in out and bucket:
+                base = out[part].model_dump() if isinstance(out[part], BaseModel) else dict(out[part])
+                out[part] = {**base, **bucket}
+            elif part not in out and (bucket or cls.model_fields[part].is_required()):
+                out[part] = bucket
+        return out
+
+    @model_serializer(mode="wrap")
+    def _serialize_flat(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> dict[str, Any]:
+        raw = handler(self)
+        if not self._FLAT_PARTS or not isinstance(raw, dict):
+            return raw
+        part_names = set(self._FLAT_PARTS) | {a for p in self._FLAT_PARTS if (a := type(self).model_fields[p].alias)}
+        flat: dict[str, Any] = {}
+        for k, v in raw.items():
+            flat.update(v) if (k in part_names and isinstance(v, dict)) else flat.__setitem__(k, v)
+        return flat
+
+    def __getattr__(self, name: str) -> Any:
+        if not name.startswith("_") and self._FLAT_PARTS and (part := type(self)._part_index()[1].get(name)):
+            return getattr(object.__getattribute__(self, part), name)
+        return super().__getattr__(name)
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> dict[str, Any]:
+        schema = handler(core_schema)
+        if not cls._FLAT_PARTS:
+            return schema
+        resolved = handler.resolve_ref_schema(schema)
+        props = resolved.get("properties")
+        if not isinstance(props, dict):
+            return schema
+        part_keys = {cls.model_fields[p].alias or p for p in cls._FLAT_PARTS if p in cls.model_fields} | set(cls._FLAT_PARTS)
+        flat_props: dict[str, Any] = {}
+        flat_req = [r for r in resolved.get("required", []) if r not in part_keys]
+        for k, prop in props.items():
+            if k in part_keys:
+                sub = handler.resolve_ref_schema(prop)
+                flat_props.update(sub.get("properties", {}))
+                flat_req.extend(r for r in sub.get("required", []) if r not in flat_req)
+            else:
+                flat_props[k] = prop
+        resolved["properties"] = flat_props
+        if flat_req:
+            resolved["required"] = flat_req
+        else:
+            resolved.pop("required", None)
+        return schema
+
+
+class _Wire(FlatComposite):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
 
     def json_bytes(self) -> bytes:
@@ -62,19 +162,22 @@ class TenancyLevel(StrEnum):
 
 class AdmissionDecision(_Wire):
     admitted: bool
-    limit: Optional[LimitKind] = None
-    limited_at: Optional[TenancyLevel] = None
-    retry_after_ms: Optional[int] = None
+    limit: LimitKind | None = None
+    limited_at: TenancyLevel | None = None
+    retry_after_ms: int | None = None
 
 
-class CallClaims(_Wire):
+class CallSubject(_Wire):
     model_config = ConfigDict(extra="forbid")
-
     call: str
     organization: str
     account: str
     agent: str
     version: int
+
+
+class CallGrant(_Wire):
+    model_config = ConfigDict(extra="forbid")
     bundle: str = ""
     fetch: str = ""
     weight: int = 1
@@ -83,15 +186,20 @@ class CallClaims(_Wire):
     directed: bool = False
     nonce: str = Field(default_factory=lambda: secrets.token_urlsafe(12))
 
+
+class CallClaims(_Wire):
+    model_config = ConfigDict(extra="forbid")
+    _FLAT_PARTS: ClassVar[tuple[str, ...]] = ("subject", "grant")
+    subject: CallSubject
+    grant: CallGrant
+
     @property
     def tenant(self) -> str:
         return tenant_key(self.organization, self.account)
 
 
 def tenant_key(organization: str, account: str) -> str:
-    """The one key a tenant is known by in the slot: an account exists inside its
-    organization, so two organizations' accounts with the same name never share a
-    bundle, a share of the rows, or a seat."""
+    """Canonical slot tenant key: an account exists inside its organization."""
     return f"{organization}/{account}"
 
 
@@ -106,11 +214,11 @@ class SlotAdmitted(_Wire):
     bundle: str = ""
     degraded: bool = False
     transcribing: bool = False
-    know: Optional[bool] = None
-    directed: Optional[bool] = None
-    clock_interval_us: Optional[int] = None
-    next_tick_in_us: Optional[int] = None
-    replica_slots: Optional[int] = None
+    know: bool | None = None
+    directed: bool | None = None
+    clock_interval_us: int | None = None
+    next_tick_in_us: int | None = None
+    replica_slots: int | None = None
 
 
 class SlotBundle(_Wire):
@@ -173,7 +281,7 @@ class SlotEnd(_Wire):
 class SlotRefused(_Wire):
     type: Literal[SlotControlType.REFUSED] = SlotControlType.REFUSED
     refusal: Refusal
-    decision: Optional[AdmissionDecision] = None
+    decision: AdmissionDecision | None = None
 
 
 class ToolCall(_Wire):
@@ -221,8 +329,6 @@ class ReasonDone(_Wire):
 
 
 class ReasonErrorCode(StrEnum):
-    """Closed family of reasoning failure codes emitted on ``ReasonError`` frames."""
-
     UNAVAILABLE = "unavailable"
     DUPLICATE = "duplicate"
     BUSY = "busy"
@@ -251,19 +357,15 @@ class SlotUsage(_Wire):
 CALLER = "caller"
 
 
-class TranscriptDelta(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
-
+class TranscriptDelta(_Wire):
     text: str
     start_ms: int
     end_ms: int
     final: bool = True
-    frame: Optional[int] = None
+    frame: int | None = None
 
 
-class Transcript(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
-
+class Transcript(_Wire):
     speaker_id: str
     deltas: tuple[TranscriptDelta, ...]
 
@@ -272,33 +374,15 @@ class Transcript(BaseModel):
 
 
 SlotControl = Union[
-    SlotConfigure,
-    SlotAdmitted,
-    SlotRefused,
-    ToolCall,
-    ToolGate,
-    Firing,
-    SlotUsage,
-    SlotBundle,
-    SlotDropped,
-    SlotDegraded,
-    AgentText,
-    ThoughtDone,
-    SayCancel,
-    DirectiveRead,
-    SlotEnd,
-    ReasonRequest,
-    ReasonDelta,
-    ReasonDone,
-    ReasonError,
-    ReasonCancel,
+    SlotConfigure, SlotAdmitted, SlotRefused, ToolCall, ToolGate, Firing,
+    SlotUsage, SlotBundle, SlotDropped, SlotDegraded, AgentText, ThoughtDone,
+    SayCancel, DirectiveRead, SlotEnd, ReasonRequest, ReasonDelta, ReasonDone,
+    ReasonError, ReasonCancel,
 ]
-_SLOT_CONTROL: TypeAdapter[SlotControl] = TypeAdapter(
-    Annotated[SlotControl, Field(discriminator="type")]
-)
+_SLOT_CONTROL: TypeAdapter[SlotControl] = TypeAdapter(Annotated[SlotControl, Field(discriminator="type")])
 
 
-def parse_slot_control(body: bytes) -> Optional[SlotControl]:
+def parse_slot_control(body: bytes) -> SlotControl | None:
     try:
         return _SLOT_CONTROL.validate_json(body)
     except ValidationError:
@@ -306,6 +390,10 @@ def parse_slot_control(body: bytes) -> Optional[SlotControl]:
 
 
 class TokenRejected(ValueError):
+    pass
+
+
+class TokenReplayed(TokenRejected):
     pass
 
 
@@ -325,7 +413,7 @@ def sign_call(claims: CallClaims, private_key: bytes) -> str:
     return f"{_b64(body)}.{_b64(signature)}"
 
 
-def verify_call(token: str, public_key: bytes, now: Optional[float] = None) -> CallClaims:
+def verify_call(token: str, public_key: bytes, now: float | None = None) -> CallClaims:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -341,47 +429,31 @@ def verify_call(token: str, public_key: bytes, now: Optional[float] = None) -> C
     return claims
 
 
-class TokenReplayed(TokenRejected):
-    pass
-
-
 class CallTokenLedger:
-    """Every call token admits one call. A token seen again inside its lifetime is a
-    replay and is refused; a token past its expiry is forgotten, since verify_call
-    refuses it on its own."""
+    """Admits each signed call token once inside its lifetime."""
 
     def __init__(self) -> None:
         self._seen: dict[str, int] = {}
 
-    def admit(self, token: str, claims: CallClaims, now: Optional[float] = None) -> None:
+    def admit(self, token: str, claims: CallClaims, now: float | None = None) -> None:
         moment = time.time() if now is None else now
-        self._prune(moment)
+        for sig in [k for k, exp in self._seen.items() if exp <= moment]:
+            del self._seen[sig]
         signature = token.rsplit(".", 1)[-1]
         if signature in self._seen:
             raise TokenReplayed("token already admitted a call")
         self._seen[signature] = claims.expires
-
-    def _prune(self, now: float) -> None:
-        for signature in [key for key, expires in self._seen.items() if expires <= now]:
-            del self._seen[signature]
 
 
 DirectiveAction = Union[Thought, ToolGate, Firing, DirectiveRead]
 
 
 class DirectiveRuntime(Protocol):
-    def seat(self, row: int, account: str, bundle: Optional[str]) -> None: ...
-
+    def seat(self, row: int, account: str, bundle: str | None) -> None: ...
     def unseat(self, row: int) -> None: ...
-
     def caller_words(self, row: int, text: str, final: bool, frame: int) -> None: ...
-
     def agent_text(self, row: int, piece: str) -> None: ...
-
     def tool_call(self, row: int, call: ToolCall) -> ToolGate: ...
-
     def masked(self, row: int) -> Sequence[int]: ...
-
     def take(self, row: int) -> Sequence[DirectiveAction]: ...
-
     def alive(self) -> bool: ...
