@@ -48,7 +48,9 @@ class ToolResult(BaseModel):
 
 
 ClientControl = Union[ThoughtWrite, ToolsUpdate, ToolResult]
-_CLIENT_CONTROL: TypeAdapter[ClientControl] = TypeAdapter(Annotated[ClientControl, Field(discriminator="type")])
+_CLIENT_CONTROL: TypeAdapter[ClientControl] = TypeAdapter(
+    Annotated[ClientControl, Field(discriminator="type")]
+)
 
 
 def parse_client_control(body: bytes) -> ClientControl | None:
