@@ -418,6 +418,11 @@ class TranscriptDelta(WireShape):
     end_ms: int
     final: bool = True
     frame: Optional[int] = None
+    ipa: Optional[str] = None
+    entity_kind: Optional[str] = None
+    tempo_sps: Optional[float] = None
+    terminal_glide_st: Optional[float] = None
+    prominent: Optional[bool] = None
 
 
 @dataclass(frozen=True)
