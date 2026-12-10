@@ -78,9 +78,7 @@ class FlatComposite(BaseModel):
         return out
 
     @model_serializer(mode="wrap")
-    def _serialize_flat(
-        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
-    ) -> dict[str, Any]:
+    def _serialize_flat(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo):
         raw = handler(self)
         if not self._FLAT_PARTS or not isinstance(raw, dict):
             return raw
