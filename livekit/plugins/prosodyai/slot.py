@@ -224,6 +224,8 @@ def tenant_key(organization: str, account: str) -> str:
 class SlotConfigure(_Wire):
     type: Literal[SlotControlType.CONFIGURE] = SlotControlType.CONFIGURE
     token: str
+    role_prompt: str | None = None
+    voice: str | None = None
 
 
 class SlotAdmitted(_Wire):
