@@ -45,7 +45,9 @@ class StateGraphDelta(BaseModel):
 
 
 class HamtTopology(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore")
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore"
+    )
 
     root_bitmap: int = 0
     level_bitmaps: tuple[int, int, int, int] = (0, 0, 0, 0)
@@ -57,7 +59,9 @@ class HamtTopology(BaseModel):
 class HamtDatomDelta(BaseModel):
     """One `O(Delta)` datom transition carrying pure structural UUIDv5s and 32-bit HAMT path bitmaps."""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore")
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore"
+    )
 
     added: bool
     id: UUID
@@ -73,7 +77,9 @@ class HamtDatomDelta(BaseModel):
 class HamtTransitionFrame(BaseModel):
     """Exact Rust-emitted 32-way Merkle `UuidHamt` transition frame for `Intent.KNOW`."""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore")
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore"
+    )
 
     seq: int = 0
     before_root: UUID = UUID(int=0)
