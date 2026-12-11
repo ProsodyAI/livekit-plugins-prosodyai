@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 from typing import Any, Mapping, Protocol, Sequence
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -43,16 +44,60 @@ class StateGraphDelta(BaseModel):
     tasks_changed: int = 0
 
 
+class HamtTopology(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore")
+
+    root_bitmap: int = 0
+    level_bitmaps: tuple[int, int, int, int] = (0, 0, 0, 0)
+    branches: int = 0
+    leaves: int = 0
+    max_depth: int = 0
+
+
+class HamtDatomDelta(BaseModel):
+    """One `O(Delta)` datom transition carrying pure structural UUIDv5s and 32-bit HAMT path bitmaps."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore")
+
+    added: bool
+    id: UUID
+    entity: UUID
+    attribute: UUID
+    value: UUID
+    witness: UUID
+    path_bitmaps: tuple[int, int, int, int] = (0, 0, 0, 0)
+    event_ms: int = 0
+    know_ms: int = 0
+
+
+class HamtTransitionFrame(BaseModel):
+    """Exact Rust-emitted 32-way Merkle `UuidHamt` transition frame for `Intent.KNOW`."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore")
+
+    seq: int = 0
+    before_root: UUID = UUID(int=0)
+    after_root: UUID = UUID(int=0)
+    datom_root_bitmap: int = 0
+    entity_root_bitmap: int = 0
+    attr_root_bitmap: int = 0
+    ref_root_bitmap: int = 0
+    level_bitmaps: tuple[int, int, int, int] = (0, 0, 0, 0)
+    topology: HamtTopology = HamtTopology()
+    deltas: tuple[HamtDatomDelta, ...] = ()
+
+
 class Thought(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     source: str
-    text: str
+    text: str = ""
     intent: Intent = Intent.KNOW
     id: str | None = None
     state_root: str | None = None
     parent_root: str | None = None
     graph_delta: StateGraphDelta | None = None
+    transition_frame: HamtTransitionFrame | None = None
 
 
 Frame = Mapping[Track, Any]
