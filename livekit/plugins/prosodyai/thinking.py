@@ -33,6 +33,7 @@ class ThoughtWrite(BaseModel):
     state_root: str | None = None
     parent_root: str | None = None
     graph_delta: StateGraphDelta | None = None
+    transition_frame: dict[str, Any] | None = None
 
 
 class ToolsUpdate(BaseModel):
