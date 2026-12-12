@@ -226,6 +226,7 @@ class SlotConfigure(_Wire):
     token: str
     role_prompt: str | None = None
     voice: str | None = None
+    voice_fetch: str | None = None
 
 
 class SlotAdmitted(_Wire):
