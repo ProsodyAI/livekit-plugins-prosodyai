@@ -27,6 +27,7 @@ class Track(StrEnum):
 
 
 class Intent(StrEnum):
+    INSTRUCTIONS = "instructions"
     KNOW = "know"
     COMMENTARY = "commentary"
     SAY = "say"
