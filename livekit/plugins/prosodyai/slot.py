@@ -384,6 +384,7 @@ class TranscriptDelta(_Wire):
     end_ms: int
     final: bool = True
     frame: int | None = None
+    ipa: str | None = None
 
 
 class Transcript(_Wire):
