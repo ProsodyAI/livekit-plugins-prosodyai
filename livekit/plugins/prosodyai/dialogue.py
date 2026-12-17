@@ -233,6 +233,7 @@ class Utterance(_Wire):
     prosody: Prosody | None = None
     readings: tuple[Move, ...] = ()
     chosen: str = ""
+    voice: str = ""
 
 
 class Commitment(_Wire):
@@ -242,6 +243,7 @@ class Commitment(_Wire):
     move: str = ""
     grounding: Grounding | None = None
     session: str = ""
+    voice: str = ""
 
 
 class Realization(_Wire):
@@ -281,6 +283,7 @@ class Referent(_Wire):
     presented: Participant | None = None
     dictated: bool = False
     session: str = ""
+    voice: str = ""
 
 
 class Grounded(_Wire):
