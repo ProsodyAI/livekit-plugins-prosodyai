@@ -392,6 +392,7 @@ class RoomEventType(WireEventType):
     TEXT = "prosodyai.text"
     IDENTITY = "prosodyai.identity"
     TRANSCRIPT = "prosodyai.transcript"
+    TRANSCRIPT_REVISION = "prosodyai.transcript_revision"
     MOMENT = "prosodyai.moment"
 
 
@@ -440,6 +441,21 @@ class TranscriptEvent(WireShape):
     TYPE: ClassVar[RoomEventType] = RoomEventType.TRANSCRIPT
     speaker_id: str
     deltas: tuple[TranscriptDelta, ...] = ()
+
+
+@dataclass(frozen=True)
+class TranscriptRevisionEvent(WireShape):
+    TYPE: ClassVar[RoomEventType] = RoomEventType.TRANSCRIPT_REVISION
+    speaker_id: str
+    start_ms: int
+    end_ms: int
+    result_id: str
+    deltas: tuple[TranscriptDelta, ...]
+    origin: str
+    authority_id: str
+    source_uri: str
+    content_sha256: str
+    record_version: str
 
 
 @dataclass(frozen=True)
@@ -493,6 +509,7 @@ ROOM_TOPIC_EVENTS: tuple[type, ...] = (
     TextEvent,
     IdentityEvent,
     TranscriptEvent,
+    TranscriptRevisionEvent,
     MomentRecordEvent,
     GatewaySpeakerChangeEvent,
     GatewayNewSpeakerEvent,
