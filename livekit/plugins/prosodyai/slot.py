@@ -1,18 +1,20 @@
-from __future__ import annotations
-
 import base64
 import json
 import secrets
 import time
-from typing import Annotated, Any, ClassVar, Literal, Mapping, Protocol, Sequence, Union
+from abc import ABC, abstractmethod
+from typing import Annotated, Any, ClassVar, Literal, Mapping, Protocol, Sequence, TypeVar, Union
 
+from annotated_types import Ge, Gt
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     GetJsonSchemaHandler,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     model_serializer,
@@ -21,6 +23,11 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from .tracks import StrEnum, Thought
+
+NonNegativeInt = Annotated[int, Ge(0)]
+PositiveInt = Annotated[int, Gt(0)]
+NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
+T_co = TypeVar("T_co", covariant=True)
 
 
 class FlatComposite(BaseModel):
@@ -137,27 +144,16 @@ class _Wire(FlatComposite):
         return self.model_dump_json(by_alias=True, exclude_none=True).encode()
 
 
-class SlotControlType(StrEnum):
-    CONFIGURE = "slot.configure"
-    ADMITTED = "slot.admitted"
-    REFUSED = "slot.refused"
-    TOOL_CALL = "tool.call"
-    TOOL_GATE = "tool.gate"
-    FIRING = "directive.firing"
-    USAGE = "slot.usage"
-    BUNDLE = "slot.bundle"
-    DROPPED = "slot.dropped"
-    DEGRADED = "slot.degraded"
-    AGENT_TEXT = "agent.text"
-    THOUGHT_DONE = "thought.done"
-    SAY_CANCEL = "say.cancel"
-    READ = "directive.read"
-    END = "slot.end"
-    REASON = "reason.request"
-    REASON_DELTA = "reason.delta"
-    REASON_DONE = "reason.done"
-    REASON_ERROR = "reason.error"
-    REASON_CANCEL = "reason.cancel"
+class MessageDirection(StrEnum):
+    CLIENT_TO_SLOT = "client_to_slot"
+    SLOT_TO_CLIENT = "slot_to_client"
+    BIDIRECTIONAL = "bidirectional"
+
+
+class MessageCategory(StrEnum):
+    COMMAND = "command"
+    EVENT = "event"
+    ERROR = "error"
 
 
 class Refusal(StrEnum):
@@ -178,28 +174,75 @@ class TenancyLevel(StrEnum):
     ACCOUNT = "TENANCY_LEVEL_ACCOUNT"
 
 
+class ThoughtOutcome(StrEnum):
+    DELIVERED = "delivered"
+    CUT = "cut"
+    HELD = "held"
+    LOST = "lost"
+
+
+class ReasonErrorCode(StrEnum):
+    UNAVAILABLE = "unavailable"
+    DUPLICATE = "duplicate"
+    BUSY = "busy"
+    CANCELLED = "cancelled"
+    UNREACHABLE = "unreachable"
+    BAD_JSON = "bad_json"
+    NOT_FOUND = "not_found"
+    UPSTREAM = "upstream"
+    GATEWAY = "gateway"
+    UNCONFIGURED = "unconfigured"
+    ERROR = "error"
+
+    @classmethod
+    def from_http_status(cls, status: int) -> "ReasonErrorCode":
+        if status == 404:
+            return cls.NOT_FOUND
+        if status == 429:
+            return cls.BUSY
+        if status == 503:
+            return cls.UNAVAILABLE
+        return cls.UPSTREAM
+
+    @classmethod
+    def coerce(cls, raw: Any) -> "ReasonErrorCode":
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, str):
+            raise ValueError(f"reason error code must be a string, got {type(raw).__name__}")
+        cleaned = raw.strip().lower()
+        if not cleaned:
+            return cls.ERROR
+        if cleaned.isdigit():
+            return cls.from_http_status(int(cleaned))
+        try:
+            return cls(cleaned)
+        except ValueError:
+            return cls.ERROR
+
+
 class AdmissionDecision(_Wire):
     admitted: bool
     limit: LimitKind | None = None
     limited_at: TenancyLevel | None = None
-    retry_after_ms: int | None = None
+    retry_after_ms: NonNegativeInt | None = None
 
 
 class CallSubject(_Wire):
     model_config = ConfigDict(extra="forbid")
-    call: str
-    organization: str
-    account: str
-    agent: str
-    version: int
+    call: NonEmptyStr
+    organization: NonEmptyStr
+    account: NonEmptyStr
+    agent: NonEmptyStr
+    version: NonNegativeInt
 
 
 class CallGrant(_Wire):
     model_config = ConfigDict(extra="forbid")
     bundle: str = ""
     fetch: str = ""
-    weight: int = 1
-    seats: int = 0
+    weight: PositiveInt = 1
+    seats: NonNegativeInt = 0
     expires: int
     directed: bool = False
     nonce: str = Field(default_factory=lambda: secrets.token_urlsafe(12))
@@ -221,169 +264,443 @@ def tenant_key(organization: str, account: str) -> str:
     return f"{organization}/{account}"
 
 
-class SlotConfigure(_Wire):
-    type: Literal[SlotControlType.CONFIGURE] = SlotControlType.CONFIGURE
-    token: str
+class SlotProtocolException(RuntimeError):
+    """Typed domain exception materialized from a wire ``SlotError``."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(f"{code}: {message}" if message else code)
+        self.code = code
+        self.message = message
+
+
+class SlotRefusedError(SlotProtocolException):
+    def __init__(self, refusal: Refusal, decision: AdmissionDecision | None = None) -> None:
+        super().__init__(refusal.value)
+        self.refusal = refusal
+        self.decision = decision
+
+
+class ReasonFailed(SlotProtocolException):
+    def __init__(
+        self, code: ReasonErrorCode, message: str = "", *, request_id: str = ""
+    ) -> None:
+        super().__init__(code.value, message)
+        self.reason_code = code
+        self.request_id = request_id
+
+
+# ---------------------------------------------------------------------------
+# Polymorphic slot wire message hierarchy (Command / Event / Error)
+# ---------------------------------------------------------------------------
+
+
+class SlotMessage(_Wire, ABC):
+    """Polymorphic base for every JSON control frame on the slot socket."""
+
+    WIRE_TYPE: ClassVar[str]
+    DIRECTION: ClassVar[MessageDirection]
+    CATEGORY: ClassVar[MessageCategory]
+
+    @property
+    def wire_type(self) -> str:
+        return type(self).WIRE_TYPE
+
+
+class SlotCommand(SlotMessage, ABC):
+    """Client -> slot control command."""
+
+    DIRECTION: ClassVar[MessageDirection] = MessageDirection.CLIENT_TO_SLOT
+    CATEGORY: ClassVar[MessageCategory] = MessageCategory.COMMAND
+
+
+class LiveSlotCommand(SlotCommand, ABC):
+    """Client -> slot command legal only after admission."""
+
+    @abstractmethod
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co: ...
+
+
+class SlotEvent(SlotMessage, ABC):
+    """Slot -> client control event."""
+
+    DIRECTION: ClassVar[MessageDirection] = MessageDirection.SLOT_TO_CLIENT
+    CATEGORY: ClassVar[MessageCategory] = MessageCategory.EVENT
+
+
+class LiveSlotEvent(SlotEvent, ABC):
+    """Slot -> client event emitted on a live admitted session."""
+
+    @abstractmethod
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co: ...
+
+
+class SlotError(SlotEvent, ABC):
+    """Slot -> client protocol error frame that converts cleanly to a typed exception."""
+
+    CATEGORY: ClassVar[MessageCategory] = MessageCategory.ERROR
+
+    @property
+    @abstractmethod
+    def error_code(self) -> str: ...
+
+    @property
+    @abstractmethod
+    def error_message(self) -> str: ...
+
+    @abstractmethod
+    def to_exception(self) -> SlotProtocolException: ...
+
+
+# ---------------------------------------------------------------------------
+# Handshake messages (pre-admission typestate)
+# ---------------------------------------------------------------------------
+
+
+class SlotConfigure(SlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.configure"
+    type: Literal["slot.configure"] = "slot.configure"
+    token: NonEmptyStr
     role_prompt: str | None = None
     voice: str | None = None
     voice_fetch: str | None = None
 
 
-class SlotAdmitted(_Wire):
-    type: Literal[SlotControlType.ADMITTED] = SlotControlType.ADMITTED
-    session: str
+class SlotAdmitted(SlotEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.admitted"
+    type: Literal["slot.admitted"] = "slot.admitted"
+    session: NonEmptyStr
     bundle: str = ""
     degraded: bool = False
     transcribing: bool = False
     know: bool | None = None
     directed: bool | None = None
-    clock_interval_us: int | None = None
-    next_tick_in_us: int | None = None
-    replica_slots: int | None = None
+    clock_interval_us: PositiveInt | None = None
+    next_tick_in_us: NonNegativeInt | None = None
+    replica_slots: PositiveInt | None = None
 
 
-class SlotBundle(_Wire):
-    type: Literal[SlotControlType.BUNDLE] = SlotControlType.BUNDLE
-    bundle: str
-    degraded: bool = False
-
-
-class SlotDropped(_Wire):
-    type: Literal[SlotControlType.DROPPED] = SlotControlType.DROPPED
-    at_heard: int
-    count: int
-
-
-class SlotDegraded(_Wire):
-    type: Literal[SlotControlType.DEGRADED] = SlotControlType.DEGRADED
-    transcribing: bool
-    directives: bool
-    frame: int
-
-
-class AgentText(_Wire):
-    type: Literal[SlotControlType.AGENT_TEXT] = SlotControlType.AGENT_TEXT
-    piece: str
-    frame: int
-    audio: int
-
-
-class ThoughtOutcome(StrEnum):
-    DELIVERED = "delivered"
-    CUT = "cut"
-    HELD = "held"
-    LOST = "lost"
-
-
-class ThoughtDone(_Wire):
-    type: Literal[SlotControlType.THOUGHT_DONE] = SlotControlType.THOUGHT_DONE
-    id: str
-    frame: int
-    spoken: int
-    total: int
-    outcome: ThoughtOutcome
-
-
-class SayCancel(_Wire):
-    type: Literal[SlotControlType.SAY_CANCEL] = SlotControlType.SAY_CANCEL
-    id: str
-
-
-class DirectiveRead(_Wire):
-    type: Literal[SlotControlType.READ] = SlotControlType.READ
-    frame: int
-    labels: tuple[str, ...] = ()
-
-
-class SlotEnd(_Wire):
-    type: Literal[SlotControlType.END] = SlotControlType.END
-
-
-class SlotRefused(_Wire):
-    type: Literal[SlotControlType.REFUSED] = SlotControlType.REFUSED
+class SlotRefused(SlotError):
+    WIRE_TYPE: ClassVar[str] = "slot.refused"
+    type: Literal["slot.refused"] = "slot.refused"
     refusal: Refusal
     decision: AdmissionDecision | None = None
 
+    @property
+    def error_code(self) -> str:
+        return self.refusal.value
 
-class ToolCall(_Wire):
-    type: Literal[SlotControlType.TOOL_CALL] = SlotControlType.TOOL_CALL
-    call: str
-    tool: str
+    @property
+    def error_message(self) -> str:
+        if self.decision and self.decision.limit is not None:
+            return f"{self.refusal.value} ({self.decision.limit.value})"
+        return self.refusal.value
+
+    def to_exception(self) -> SlotRefusedError:
+        return SlotRefusedError(self.refusal, self.decision)
+
+
+# ---------------------------------------------------------------------------
+# Live session lifecycle messages
+# ---------------------------------------------------------------------------
+
+
+class SlotEnd(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.end"
+    type: Literal["slot.end"] = "slot.end"
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_end(self)
+
+
+class SessionEvent(LiveSlotEvent, ABC):
+    """Live session health, bundle seating, and final usage events."""
+
+
+class SlotBundle(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.bundle"
+    type: Literal["slot.bundle"] = "slot.bundle"
+    bundle: str = ""
+    degraded: bool = False
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_bundle(self)
+
+
+class SlotDropped(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.dropped"
+    type: Literal["slot.dropped"] = "slot.dropped"
+    at_heard: NonNegativeInt
+    count: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_dropped(self)
+
+
+class SlotDegraded(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.degraded"
+    type: Literal["slot.degraded"] = "slot.degraded"
+    transcribing: bool
+    directives: bool
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_degraded(self)
+
+
+class SlotUsage(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.usage"
+    type: Literal["slot.usage"] = "slot.usage"
+    frames: NonNegativeInt
+    session_ms: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_usage(self)
+
+
+# ---------------------------------------------------------------------------
+# Speech & thought messages
+# ---------------------------------------------------------------------------
+
+
+class SayCancel(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "say.cancel"
+    type: Literal["say.cancel"] = "say.cancel"
+    id: NonEmptyStr
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_say_cancel(self)
+
+
+class SpeechEvent(LiveSlotEvent, ABC):
+    """Live agent speech & guided-thought delivery events."""
+
+    frame: NonNegativeInt
+
+
+class AgentText(SpeechEvent):
+    WIRE_TYPE: ClassVar[str] = "agent.text"
+    type: Literal["agent.text"] = "agent.text"
+    piece: str
+    audio: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_agent_text(self)
+
+
+class ThoughtDone(SpeechEvent):
+    WIRE_TYPE: ClassVar[str] = "thought.done"
+    type: Literal["thought.done"] = "thought.done"
+    id: NonEmptyStr
+    spoken: NonNegativeInt
+    total: NonNegativeInt
+    outcome: ThoughtOutcome
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_thought_done(self)
+
+
+# ---------------------------------------------------------------------------
+# Directive events
+# ---------------------------------------------------------------------------
+
+
+class DirectiveEvent(LiveSlotEvent, ABC):
+    """Directive classifier readings emitted after each classified final."""
+
+    frame: NonNegativeInt
+
+
+class Firing(DirectiveEvent):
+    WIRE_TYPE: ClassVar[str] = "directive.firing"
+    type: Literal["directive.firing"] = "directive.firing"
+    directive: str
+    version: NonNegativeInt
+    label: str
+    score: float
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_firing(self)
+
+
+class DirectiveRead(DirectiveEvent):
+    WIRE_TYPE: ClassVar[str] = "directive.read"
+    type: Literal["directive.read"] = "directive.read"
+    labels: tuple[str, ...] = ()
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_directive_read(self)
+
+
+# ---------------------------------------------------------------------------
+# Tool gating & execution messages
+# ---------------------------------------------------------------------------
+
+
+class ToolCall(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "tool.call"
+    DIRECTION: ClassVar[MessageDirection] = MessageDirection.BIDIRECTIONAL
+    type: Literal["tool.call"] = "tool.call"
+    call: NonEmptyStr
+    tool: NonEmptyStr
     arguments: dict[str, Any] = Field(default_factory=dict)
 
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_tool_call(self)
 
-class ToolGate(_Wire):
-    type: Literal[SlotControlType.TOOL_GATE] = SlotControlType.TOOL_GATE
-    call: str
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_tool_call(self)
+
+
+class ToolGate(LiveSlotEvent):
+    WIRE_TYPE: ClassVar[str] = "tool.gate"
+    type: Literal["tool.gate"] = "tool.gate"
+    call: NonEmptyStr
     allow: bool
     directive: str = ""
 
-
-class Firing(_Wire):
-    type: Literal[SlotControlType.FIRING] = SlotControlType.FIRING
-    directive: str
-    version: int
-    label: str
-    score: float
-    frame: int
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_tool_gate(self)
 
 
-class ReasonRequest(_Wire):
-    type: Literal[SlotControlType.REASON] = SlotControlType.REASON
-    id: str
+# ---------------------------------------------------------------------------
+# Reasoning stream protocol (Command / Stream Event / Stream Error)
+# ---------------------------------------------------------------------------
+
+
+class ReasonCommand(LiveSlotCommand, ABC):
+    """Client -> slot command scoped to one reasoning request id."""
+
+    id: NonEmptyStr
+
+
+class ReasonRequest(ReasonCommand):
+    WIRE_TYPE: ClassVar[str] = "reason.request"
+    type: Literal["reason.request"] = "reason.request"
     body: dict[str, Any]
 
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_reason_request(self)
 
-class ReasonDelta(_Wire):
-    type: Literal[SlotControlType.REASON_DELTA] = SlotControlType.REASON_DELTA
-    id: str
+
+class ReasonCancel(ReasonCommand):
+    WIRE_TYPE: ClassVar[str] = "reason.cancel"
+    type: Literal["reason.cancel"] = "reason.cancel"
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_reason_cancel(self)
+
+
+class ReasonEvent(LiveSlotEvent, ABC):
+    """Slot -> client stream event scoped to one reasoning request id."""
+
+    id: NonEmptyStr
+
+    @property
+    def is_terminal(self) -> bool:
+        return False
+
+
+class ReasonDelta(ReasonEvent):
+    WIRE_TYPE: ClassVar[str] = "reason.delta"
+    type: Literal["reason.delta"] = "reason.delta"
     content: str
 
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_reason_delta(self)
 
-class ReasonDone(_Wire):
-    type: Literal[SlotControlType.REASON_DONE] = SlotControlType.REASON_DONE
-    id: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    cached_tokens: int = 0
+
+class ReasonDone(ReasonEvent):
+    WIRE_TYPE: ClassVar[str] = "reason.done"
+    type: Literal["reason.done"] = "reason.done"
+    prompt_tokens: NonNegativeInt = 0
+    completion_tokens: NonNegativeInt = 0
+    cached_tokens: NonNegativeInt = 0
     finish: str = ""
 
+    @property
+    def is_terminal(self) -> bool:
+        return True
 
-class ReasonErrorCode(StrEnum):
-    UNAVAILABLE = "unavailable"
-    DUPLICATE = "duplicate"
-    BUSY = "busy"
-    CANCELLED = "cancelled"
-    UNREACHABLE = "unreachable"
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_reason_done(self)
 
 
-class ReasonError(_Wire):
-    type: Literal[SlotControlType.REASON_ERROR] = SlotControlType.REASON_ERROR
-    id: str
-    code: ReasonErrorCode | str
+class ReasonError(SlotError):
+    """Slot -> client terminal error on one reasoning stream."""
+
+    WIRE_TYPE: ClassVar[str] = "reason.error"
+    type: Literal["reason.error"] = "reason.error"
+    id: NonEmptyStr
+    code: Annotated[ReasonErrorCode, BeforeValidator(ReasonErrorCode.coerce)]
     message: str = ""
 
+    @property
+    def is_terminal(self) -> bool:
+        return True
 
-class ReasonCancel(_Wire):
-    type: Literal[SlotControlType.REASON_CANCEL] = SlotControlType.REASON_CANCEL
-    id: str
+    @property
+    def error_code(self) -> str:
+        return self.code.value
+
+    @property
+    def error_message(self) -> str:
+        return self.message
+
+    def to_exception(self) -> ReasonFailed:
+        return ReasonFailed(self.code, self.message, request_id=self.id)
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_reason_error(self)
+
+    @classmethod
+    def from_exception(
+        cls, request_id: str, exc: ReasonFailed, *, max_chars: int = 500
+    ) -> "ReasonError":
+        return cls(id=request_id, code=exc.reason_code, message=exc.message[:max_chars])
 
 
-class SlotUsage(_Wire):
-    type: Literal[SlotControlType.USAGE] = SlotControlType.USAGE
-    frames: int
-    session_ms: int
+# ---------------------------------------------------------------------------
+# Polymorphic dispatch protocols
+# ---------------------------------------------------------------------------
 
+
+class LiveCommandHandler(Protocol[T_co]):
+    def on_slot_end(self, command: SlotEnd) -> T_co: ...
+    def on_say_cancel(self, command: SayCancel) -> T_co: ...
+    def on_tool_call(self, command: ToolCall) -> T_co: ...
+    def on_reason_request(self, command: ReasonRequest) -> T_co: ...
+    def on_reason_cancel(self, command: ReasonCancel) -> T_co: ...
+
+
+class LiveServerEventHandler(Protocol[T_co]):
+    def on_slot_bundle(self, event: SlotBundle) -> T_co: ...
+    def on_slot_dropped(self, event: SlotDropped) -> T_co: ...
+    def on_slot_degraded(self, event: SlotDegraded) -> T_co: ...
+    def on_slot_usage(self, event: SlotUsage) -> T_co: ...
+    def on_agent_text(self, event: AgentText) -> T_co: ...
+    def on_thought_done(self, event: ThoughtDone) -> T_co: ...
+    def on_directive_read(self, event: DirectiveRead) -> T_co: ...
+    def on_firing(self, event: Firing) -> T_co: ...
+    def on_tool_call(self, event: ToolCall) -> T_co: ...
+    def on_tool_gate(self, event: ToolGate) -> T_co: ...
+    def on_reason_delta(self, event: ReasonDelta) -> T_co: ...
+    def on_reason_done(self, event: ReasonDone) -> T_co: ...
+    def on_reason_error(self, error: ReasonError) -> T_co: ...
+
+
+# ---------------------------------------------------------------------------
+# Caller transcript frames
+# ---------------------------------------------------------------------------
 
 CALLER = "caller"
 
 
 class TranscriptDelta(_Wire):
     text: str
-    start_ms: int
-    end_ms: int
+    start_ms: NonNegativeInt
+    end_ms: NonNegativeInt
     final: bool = True
-    frame: int | None = None
+    frame: NonNegativeInt | None = None
     ipa: str | None = None
 
 
@@ -395,31 +712,137 @@ class Transcript(_Wire):
         return self.model_dump_json(exclude_none=True).encode()
 
 
-SlotControl = Union[
-    SlotConfigure,
-    SlotAdmitted,
-    SlotRefused,
-    ToolCall,
-    ToolGate,
-    Firing,
-    SlotUsage,
-    SlotBundle,
-    SlotDropped,
-    SlotDegraded,
-    AgentText,
-    ThoughtDone,
-    SayCancel,
-    DirectiveRead,
-    SlotEnd,
-    ReasonRequest,
-    ReasonDelta,
-    ReasonDone,
-    ReasonError,
-    ReasonCancel,
+# ---------------------------------------------------------------------------
+# Phase- and direction-scoped Pydantic v2 discriminated unions & parsers
+# ---------------------------------------------------------------------------
+
+HandshakeCommand = SlotConfigure
+AdmissionAnswer = Annotated[Union[SlotAdmitted, SlotRefused], Field(discriminator="type")]
+LiveClientSlotCommand = Annotated[
+    Union[SlotEnd, SayCancel, ToolCall, ReasonRequest, ReasonCancel],
+    Field(discriminator="type"),
 ]
-_SLOT_CONTROL: TypeAdapter[SlotControl] = TypeAdapter(
-    Annotated[SlotControl, Field(discriminator="type")]
-)
+ClientSlotCommand = Annotated[
+    Union[SlotConfigure, SlotEnd, SayCancel, ToolCall, ReasonRequest, ReasonCancel],
+    Field(discriminator="type"),
+]
+ReasonStreamEvent = Annotated[
+    Union[ReasonDelta, ReasonDone, ReasonError],
+    Field(discriminator="type"),
+]
+LiveServerSlotEvent = Annotated[
+    Union[
+        SlotBundle,
+        SlotDropped,
+        SlotDegraded,
+        SlotUsage,
+        AgentText,
+        ThoughtDone,
+        DirectiveRead,
+        Firing,
+        ToolCall,
+        ToolGate,
+        ReasonDelta,
+        ReasonDone,
+        ReasonError,
+    ],
+    Field(discriminator="type"),
+]
+ServerSlotEvent = Annotated[
+    Union[
+        SlotAdmitted,
+        SlotRefused,
+        SlotBundle,
+        SlotDropped,
+        SlotDegraded,
+        SlotUsage,
+        AgentText,
+        ThoughtDone,
+        DirectiveRead,
+        Firing,
+        ToolCall,
+        ToolGate,
+        ReasonDelta,
+        ReasonDone,
+        ReasonError,
+    ],
+    Field(discriminator="type"),
+]
+SlotControl = Annotated[
+    Union[
+        SlotConfigure,
+        SlotAdmitted,
+        SlotRefused,
+        ToolCall,
+        ToolGate,
+        Firing,
+        SlotUsage,
+        SlotBundle,
+        SlotDropped,
+        SlotDegraded,
+        AgentText,
+        ThoughtDone,
+        SayCancel,
+        DirectiveRead,
+        SlotEnd,
+        ReasonRequest,
+        ReasonDelta,
+        ReasonDone,
+        ReasonError,
+        ReasonCancel,
+    ],
+    Field(discriminator="type"),
+]
+
+_HANDSHAKE_COMMAND: TypeAdapter[SlotConfigure] = TypeAdapter(SlotConfigure)
+_ADMISSION_ANSWER: TypeAdapter[AdmissionAnswer] = TypeAdapter(AdmissionAnswer)
+_LIVE_CLIENT_COMMAND: TypeAdapter[LiveClientSlotCommand] = TypeAdapter(LiveClientSlotCommand)
+_REASON_STREAM_EVENT: TypeAdapter[ReasonStreamEvent] = TypeAdapter(ReasonStreamEvent)
+_LIVE_SERVER_EVENT: TypeAdapter[LiveServerSlotEvent] = TypeAdapter(LiveServerSlotEvent)
+_SERVER_SLOT_EVENT: TypeAdapter[ServerSlotEvent] = TypeAdapter(ServerSlotEvent)
+_SLOT_CONTROL: TypeAdapter[SlotControl] = TypeAdapter(SlotControl)
+
+
+def parse_handshake_command(body: bytes) -> SlotConfigure | None:
+    try:
+        return _HANDSHAKE_COMMAND.validate_json(body)
+    except ValidationError:
+        return None
+
+
+def parse_admission_answer(body: bytes) -> SlotAdmitted | SlotRefused | None:
+    try:
+        return _ADMISSION_ANSWER.validate_json(body)
+    except ValidationError:
+        return None
+
+
+def parse_client_slot_command(body: bytes) -> LiveClientSlotCommand | None:
+    try:
+        return _LIVE_CLIENT_COMMAND.validate_json(body)
+    except ValidationError:
+        return None
+
+
+def parse_reason_stream_event(body: bytes) -> ReasonStreamEvent | None:
+    try:
+        return _REASON_STREAM_EVENT.validate_json(body)
+    except ValidationError:
+        return None
+
+
+def parse_live_server_event(body: bytes) -> LiveServerSlotEvent | None:
+    try:
+        return _LIVE_SERVER_EVENT.validate_json(body)
+    except ValidationError:
+        return None
+
+
+def parse_server_slot_event(body: bytes) -> ServerSlotEvent | None:
+    try:
+        return _SERVER_SLOT_EVENT.validate_json(body)
+    except ValidationError:
+        return None
 
 
 def parse_slot_control(body: bytes) -> SlotControl | None:
@@ -427,6 +850,11 @@ def parse_slot_control(body: bytes) -> SlotControl | None:
         return _SLOT_CONTROL.validate_json(body)
     except ValidationError:
         return None
+
+
+# ---------------------------------------------------------------------------
+# Signed call tokens
+# ---------------------------------------------------------------------------
 
 
 class TokenRejected(ValueError):

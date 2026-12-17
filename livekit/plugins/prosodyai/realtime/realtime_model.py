@@ -41,7 +41,6 @@ from ..events import (
 from ..gateway import SAMPLE_RATE, GatewayConnection, SessionOptions
 from ..log import logger
 from ..thinking import (
-    ClientControlType,
     ThoughtWrite,
     ToolDefinition,
     ToolResult,
@@ -241,7 +240,6 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         if text:
             self._control(
                 ThoughtWrite(
-                    type=ClientControlType.THOUGHT,
                     text=text,
                     intent=Intent.SAY if say else Intent.KNOW,
                 )
@@ -352,7 +350,6 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
             if isinstance(item, llm.FunctionCallOutput):
                 self._control(
                     ToolResult(
-                        type=ClientControlType.TOOL_RESULT,
                         call_id=item.call_id,
                         output="" if item.is_error else item.output,
                         error=item.output if item.is_error else None,
@@ -365,7 +362,6 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         self._tools = llm.ToolContext(tools)
         self._control(
             ToolsUpdate(
-                type=ClientControlType.TOOLS_UPDATE,
                 tools=[
                     ToolDefinition.model_validate(
                         llm.utils.build_legacy_openai_schema(tool, internally_tagged=True)
