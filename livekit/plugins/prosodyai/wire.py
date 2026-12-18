@@ -345,6 +345,9 @@ class GatewayIdentityResolvedEvent(_GatewaySpeakerEvent):
     person_id: Optional[str]
     display_name: Optional[str]
     verified: bool
+    peg_id: Optional[str] = None
+    rung: Optional[int] = None
+    resumed: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -435,6 +438,8 @@ class IdentityEvent(WireShape):
     display_name: Optional[str]
     resumed: bool
     resolved_at_ms: int
+    peg_id: Optional[str] = None
+    rung: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -459,6 +464,15 @@ class TranscriptRevisionEvent(WireShape):
     source_uri: str
     content_sha256: str
     record_version: str
+    rung: Optional[int] = None
+    peg_id: Optional[str] = None
+    target_id: Optional[str] = None
+    authority: Optional[str] = None
+    raw_text: Optional[str] = None
+    raw_ipa: Optional[str] = None
+    canonical_ipa: Optional[str] = None
+    evidence_quote: Optional[str] = None
+    support_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -470,6 +484,10 @@ class SpeakerVerdictEvent(WireShape):
     source_speaker_id: str
     speaker_id: str
     authority: str
+    peg_id: Optional[str] = None
+    rung: Optional[int] = None
+    display_name: Optional[str] = None
+    resumed: Optional[bool] = None
 
 
 @dataclass(frozen=True)
