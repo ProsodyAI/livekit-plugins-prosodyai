@@ -11,11 +11,13 @@ from .frames import GatewayControlFrame
 from .slot import (
     AgentText,
     AssistantChoseNotToRespond,
+    BackchannelEmitted,
     DirectiveRead,
     Firing,
     InputCancelled,
     LiveServerSlotEvent,
     LiveSlotEvent,
+    OverlapKind,
     ResponseInterrupted,
     SlotAudioFixtureEvent,
     SlotBundle,
@@ -24,8 +26,10 @@ from .slot import (
     SlotDtmfEvent,
     SlotMuteAck,
     SlotProsodyState,
+    SlotSpeakerContext,
     SlotSpeechActivity,
     SlotUsage,
+    SlotVoiceTarget,
     SlotWarning,
     SpeechRole,
     ThoughtDone,
@@ -72,6 +76,7 @@ class SlotEventType(WireEventType):
     AGENT_TEXT = AgentText.WIRE_TYPE
     ASSISTANT_NO_RESPONSE = AssistantChoseNotToRespond.WIRE_TYPE
     AUDIO_FIXTURE = SlotAudioFixtureEvent.WIRE_TYPE
+    BACKCHANNEL = BackchannelEmitted.WIRE_TYPE
     BUNDLE = SlotBundle.WIRE_TYPE
     DEGRADED = SlotDegraded.WIRE_TYPE
     DIRECTIVE_FIRING = Firing.WIRE_TYPE
@@ -99,6 +104,7 @@ __all__ = [
     "AgentToolEvent",
     "AgentToolStatusEvent",
     "AssistantChoseNotToRespond",
+    "BackchannelEmitted",
     "BargeInEvent",
     "ConversationEvent",
     "DirectiveRead",
@@ -115,6 +121,7 @@ __all__ = [
     "ModelEvent",
     "MomentRecordEvent",
     "NewSpeakerEvent",
+    "OverlapKind",
     "ProminenceEvent",
     "ReadyEvent",
     "ResponseInterrupted",
@@ -126,8 +133,10 @@ __all__ = [
     "SlotEventType",
     "SlotMuteAck",
     "SlotProsodyState",
+    "SlotSpeakerContext",
     "SlotSpeechActivity",
     "SlotUsage",
+    "SlotVoiceTarget",
     "SlotWarning",
     "SpeakerChangeEvent",
     "SpeakerVerdictEvent",

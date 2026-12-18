@@ -27,18 +27,24 @@ from livekit import rtc
 from livekit.agents import llm, utils
 from livekit.agents.types import NOT_GIVEN, NotGivenOr
 from livekit.agents.utils import is_given
+from livekit.agents.utils.aio.channel import ChanClosed, ChanEmpty
 
 from ..bridge import FullDuplexBridge
 from ..events import (
     AgentText,
     AgentToolStatusEvent,
+    BackchannelEmitted,
     BargeInEvent,
     GatewayEvent,
     LiveSlotEvent,
+    OverlapKind,
     ReadyEvent,
+    ResponseInterrupted,
     SlotEventType,
     SlotProsodyState,
+    SlotSpeakerContext,
     SlotSpeechActivity,
+    SlotVoiceTarget,
     SpeechRole,
     TextEvent,
     ToolCall,
@@ -46,6 +52,13 @@ from ..events import (
     TurnBoundaryEvent,
 )
 from ..gateway import SAMPLE_RATE, GatewayConnection, SessionOptions
+from ..interruption import (
+    NeuralAudioGate,
+    OverlapClassification,
+    ProsodyInterruptionDetector,
+    ProsodyInterruptionStream,
+    ProsodyOverlapDecision,
+)
 from ..log import logger
 from ..thinking import (
     ThoughtWrite,
@@ -65,14 +78,23 @@ from ..wire import (
 NUM_CHANNELS = 1
 
 __all__ = [
+    "BackchannelEmitted",
     "BargeInEvent",
     "ConversationEventType",
     "DuplexModel",
     "DuplexSession",
     "GatewayEventType",
+    "NeuralAudioGate",
+    "OverlapClassification",
+    "OverlapKind",
+    "ProsodyInterruptionDetector",
+    "ProsodyInterruptionStream",
+    "ProsodyOverlapDecision",
     "RoomEventType",
     "SlotEventType",
     "SlotProsodyState",
+    "SlotSpeakerContext",
+    "SlotVoiceTarget",
     "TurnBoundaryEvent",
 ]
 
@@ -145,6 +167,7 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
             call_binding=call_binding,
         )
         self._sessions = weakref.WeakSet[DuplexSession]()
+        self._pending_gate: NeuralAudioGate | None = None
 
     @property
     def model(self) -> str:
@@ -154,8 +177,19 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
     def provider(self) -> str:
         return "prosodyai"
 
+    def audio_gate(self) -> llm.AudioGate:
+        """Return a neural ``AudioGate`` backed by ``SlotSpeechActivity(ASSISTANT)`` (zero PCM RMS)."""
+        gate = NeuralAudioGate()
+        self._pending_gate = gate
+        return gate
+
+    def interruption_detector(self) -> ProsodyInterruptionDetector:
+        """Create a typed neural interruption detector attached to this model's event stream."""
+        return ProsodyInterruptionDetector(self)
+
     def session(self) -> DuplexSession:
-        sess = DuplexSession(self)
+        gate, self._pending_gate = self._pending_gate, None
+        sess = DuplexSession(self, gate=gate)
         self._sessions.add(sess)
         return sess
 
@@ -169,9 +203,15 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
 class DuplexSession(llm.DuplexSession[WireEventType]):
     """One conversation: one bridge, one continuous audio stream."""
 
-    def __init__(self, duplex_model: DuplexModel) -> None:
+    def __init__(
+        self,
+        duplex_model: DuplexModel,
+        *,
+        gate: NeuralAudioGate | None = None,
+    ) -> None:
         super().__init__(duplex_model)
         self._model = duplex_model
+        self._gate = gate if gate is not None else NeuralAudioGate()
         self._tools = llm.ToolContext.empty()
         self._uplink = utils.aio.Chan[bytes]()
         self._audio_ch = utils.aio.Chan[rtc.AudioFrame]()
@@ -180,15 +220,40 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         self._input_resampler: rtc.AudioResampler | None = None
         self._closed = False
         self._muted = False
+        self._user_speaking_from_activity = False
+        self._barge_in_started_speech = False
         self._latest_prosody_state: SlotProsodyState | None = None
         #: Thinking-track messages, in order, sent once the call is open.
         self._controls = utils.aio.Chan[BaseModel]()
         self._controls_task: asyncio.Task[None] | None = None
 
     @property
+    def neural_audio_gate(self) -> NeuralAudioGate:
+        """The neural ``AudioGate`` controlling LiveKit output burst boundaries."""
+        return self._gate
+
+    @property
     def latest_prosody_state(self) -> SlotProsodyState | None:
         """Most recent ``SlotProsodyState`` emitted by the speech slot's embedded ProsodySSM."""
         return self._latest_prosody_state
+
+    def flush_audio(self) -> int:
+        """Immediately discard stale buffered agent audio frames (e.g. on unresolved barge-in)."""
+        flushed = 0
+        while True:
+            try:
+                self._audio_ch.recv_nowait()
+                flushed += 1
+            except (ChanEmpty, ChanClosed):
+                return flushed
+
+    def send_speaker_context(self, context: SlotSpeakerContext) -> None:
+        """Bind or switch the speech slot's active caller lineage to a verified ``person_id``."""
+        self._control(context)
+
+    def set_voice_target(self, target: SlotVoiceTarget) -> None:
+        """Update or clear the speech slot's output voice / prosody target mid-call."""
+        self._control(target)
 
     def _emit_plugin(self, name: WireEventType, event: object) -> None:
         self.emit(name, event)
@@ -372,6 +437,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
             return
         if isinstance(event, TextEvent):
             if event.text and not self._closed:
+                self._gate.note_text_output()
                 self.emit(
                     "transcript_delta",
                     llm.DuplexOutputTranscriptDelta(text=event.text),
@@ -380,6 +446,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
             return
         if isinstance(event, AgentText):
             if event.piece and not self._closed:
+                self._gate.note_text_output()
                 self.emit(
                     "transcript_delta",
                     llm.DuplexOutputTranscriptDelta(text=event.piece),
@@ -394,15 +461,29 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
             self._emit_plugin(SlotEventType.PROSODY, event)
             return
         if isinstance(event, SlotSpeechActivity):
-            if event.role is SpeechRole.USER and not self._closed:
-                if event.active:
-                    self.emit("input_speech_started", llm.InputSpeechStartedEvent())
-                else:
-                    self.emit(
-                        "input_speech_stopped",
-                        llm.InputSpeechStoppedEvent(user_transcription_enabled=True),
-                    )
+            if not self._closed:
+                if event.role is SpeechRole.USER:
+                    self._user_speaking_from_activity = event.active
+                    self._barge_in_started_speech = False
+                    if event.active:
+                        self.emit("input_speech_started", llm.InputSpeechStartedEvent())
+                    else:
+                        self.emit(
+                            "input_speech_stopped",
+                            llm.InputSpeechStoppedEvent(user_transcription_enabled=True),
+                        )
+                elif event.role is SpeechRole.ASSISTANT:
+                    self._gate.set_assistant_speaking(event.active)
             self._emit_plugin(SlotEventType.SPEECH_ACTIVITY, event)
+            return
+        if isinstance(event, ResponseInterrupted):
+            if not self._closed:
+                self._gate.deactivate()
+                self.flush_audio()
+            self._emit_plugin(SlotEventType.RESPONSE_INTERRUPTED, event)
+            return
+        if isinstance(event, BackchannelEmitted):
+            self._emit_plugin(SlotEventType.BACKCHANNEL, event)
             return
         if isinstance(event, ToolCall):
             if not self._closed:
@@ -434,8 +515,19 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                     arguments=json.dumps(event.arguments),
                 ),
             )
-        if isinstance(event, BargeInEvent) and not event.resolved and not self._closed:
-            self.emit("input_speech_started", llm.InputSpeechStartedEvent())
+        if isinstance(event, BargeInEvent) and not self._closed:
+            if not event.resolved:
+                self._gate.deactivate()
+                self.flush_audio()
+                if not self._user_speaking_from_activity:
+                    self._barge_in_started_speech = True
+                    self.emit("input_speech_started", llm.InputSpeechStartedEvent())
+            elif self._barge_in_started_speech and not self._user_speaking_from_activity:
+                self._barge_in_started_speech = False
+                self.emit(
+                    "input_speech_stopped",
+                    llm.InputSpeechStoppedEvent(user_transcription_enabled=True),
+                )
         if event.TYPE is None:
             return
         self._emit_plugin(event.TYPE, event)
