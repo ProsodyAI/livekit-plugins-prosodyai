@@ -93,9 +93,7 @@ class ThinkingCommandHandler(Protocol[T_co]):
     def on_tool_result(self, command: ToolResult) -> T_co: ...
 
 
-ClientControl = Annotated[
-    Union[ThoughtWrite, ToolsUpdate, ToolResult], Field(discriminator="type")
-]
+ClientControl = Annotated[Union[ThoughtWrite, ToolsUpdate, ToolResult], Field(discriminator="type")]
 _CLIENT_CONTROL: TypeAdapter[ClientControl] = TypeAdapter(ClientControl)
 
 

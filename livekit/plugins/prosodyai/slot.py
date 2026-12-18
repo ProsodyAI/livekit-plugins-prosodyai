@@ -313,9 +313,7 @@ class SlotRefusedError(SlotProtocolException):
 
 
 class ReasonFailed(SlotProtocolException):
-    def __init__(
-        self, code: ReasonErrorCode, message: str = "", *, request_id: str = ""
-    ) -> None:
+    def __init__(self, code: ReasonErrorCode, message: str = "", *, request_id: str = "") -> None:
         super().__init__(code.value, message)
         self.reason_code = code
         self.request_id = request_id
