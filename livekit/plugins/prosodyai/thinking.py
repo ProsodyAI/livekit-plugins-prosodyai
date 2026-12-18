@@ -16,6 +16,10 @@ class ToolDefinition(BaseModel):
     name: str
     description: str = ""
     parameters: dict[str, Any] = Field(default_factory=dict)
+    execution_mode: Literal["sync", "async"] = "sync"
+    timeout_ms: int | None = None
+    uninterruptible: bool = False
+    can_run_during_user_speech: bool = False
 
 
 class ThinkingCommand(BaseModel, ABC):
@@ -39,6 +43,7 @@ class ThoughtWrite(ThinkingCommand):
     id: str | None = None
     text: str = ""
     intent: Intent = Intent.KNOW
+    interruptible: bool = True
     state_root: str | None = None
     parent_root: str | None = None
     graph_delta: StateGraphDelta | None = None

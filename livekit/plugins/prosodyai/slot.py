@@ -181,6 +181,38 @@ class ThoughtOutcome(StrEnum):
     LOST = "lost"
 
 
+class TurnTakingProfile(StrEnum):
+    EAGER = "eager"
+    BALANCED = "balanced"
+    PATIENT = "patient"
+    VERY_PATIENT = "very_patient"
+
+
+class MultilingualMode(StrEnum):
+    AUTO = "auto"
+    REQUEST = "request"
+
+
+class SpeechRole(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class DtmfDirection(StrEnum):
+    INBOUND = "inbound"
+    OUTBOUND = "outbound"
+
+
+class AudioFixtureState(StrEnum):
+    PLAYING = "playing"
+    PLAYED = "played"
+
+
+class PronunciationEntry(_Wire):
+    word: NonEmptyStr
+    pronunciation: NonEmptyStr
+
+
 class ReasonErrorCode(StrEnum):
     UNAVAILABLE = "unavailable"
     DUPLICATE = "duplicate"
@@ -363,6 +395,20 @@ class SlotConfigure(SlotCommand):
     role_prompt: str | None = None
     voice: str | None = None
     voice_fetch: str | None = None
+    turn_taking: TurnTakingProfile | None = None
+    min_words_to_interrupt: NonNegativeInt | None = None
+    speech_presence_threshold: float | None = None
+    audio_speed: float | None = None
+    default_language: str | None = None
+    additional_languages: tuple[str, ...] = ()
+    multilingual_mode: MultilingualMode | None = None
+    push_to_talk: bool | None = None
+    boosted_keywords: tuple[str, ...] = ()
+    pronunciation_dictionary: tuple[PronunciationEntry, ...] = ()
+    detect_voicemail_tone: bool | None = None
+    enable_backchannel: bool | None = None
+    backchannel_aggressiveness: float | None = None
+    external_id: str | None = None
 
 
 class SlotAdmitted(SlotEvent):
@@ -412,6 +458,79 @@ class SlotEnd(LiveSlotCommand):
         return handler.on_slot_end(self)
 
 
+class SlotMute(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.mute"
+    type: Literal["slot.mute"] = "slot.mute"
+    muted: bool
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_mute(self)
+
+
+class SlotReset(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.reset"
+    type: Literal["slot.reset"] = "slot.reset"
+    role_prompt: str | None = None
+    voice: str | None = None
+    voice_fetch: str | None = None
+    turn_taking: TurnTakingProfile | None = None
+    audio_speed: float | None = None
+    enable_backchannel: bool | None = None
+    backchannel_aggressiveness: float | None = None
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_reset(self)
+
+
+class SlotPromptUpdate(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.prompt_update"
+    type: Literal["slot.prompt_update"] = "slot.prompt_update"
+    role_prompt: NonEmptyStr
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_prompt_update(self)
+
+
+class SlotExternalId(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.external_id"
+    type: Literal["slot.external_id"] = "slot.external_id"
+    external_id: NonEmptyStr
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_external_id(self)
+
+
+class SlotDtmfCommand(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.dtmf.send"
+    type: Literal["slot.dtmf.send"] = "slot.dtmf.send"
+    digits: NonEmptyStr
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_dtmf_send(self)
+
+
+class SlotAudioFixture(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.audio_fixture"
+    type: Literal["slot.audio_fixture"] = "slot.audio_fixture"
+    id: NonEmptyStr
+    fetch: NonEmptyStr | None = None
+    pcm_base64: str | None = None
+    sample_rate: PositiveInt = 24000
+    interruptible: bool = True
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_audio_fixture(self)
+
+
+class SlotChooseNoResponse(LiveSlotCommand):
+    WIRE_TYPE: ClassVar[str] = "slot.no_response"
+    type: Literal["slot.no_response"] = "slot.no_response"
+    reason: str = ""
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_no_response(self)
+
+
 class SessionEvent(LiveSlotEvent, ABC):
     """Live session health, bundle seating, and final usage events."""
 
@@ -452,9 +571,151 @@ class SlotUsage(SessionEvent):
     type: Literal["slot.usage"] = "slot.usage"
     frames: NonNegativeInt
     session_ms: NonNegativeInt
+    active_ms: NonNegativeInt | None = None
+    paused_ms: NonNegativeInt | None = None
+    context_usage_ratio: float | None = None
+    pass_ms: float | None = None
+    final: bool = True
 
     def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
         return handler.on_slot_usage(self)
+
+
+class SlotSpeechActivity(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "speech.activity"
+    type: Literal["speech.activity"] = "speech.activity"
+    role: SpeechRole
+    active: bool
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_speech_activity(self)
+
+
+class ResponseInterrupted(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "response.interrupted"
+    type: Literal["response.interrupted"] = "response.interrupted"
+    id: str = ""
+    spoken_text: str = ""
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_response_interrupted(self)
+
+
+class InputCancelled(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "input.cancelled"
+    type: Literal["input.cancelled"] = "input.cancelled"
+    frame: NonNegativeInt
+    false_interruption: bool = True
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_input_cancelled(self)
+
+
+class AssistantChoseNotToRespond(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "assistant.no_response"
+    type: Literal["assistant.no_response"] = "assistant.no_response"
+    reason: str = ""
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_assistant_no_response(self)
+
+
+class SlotMuteAck(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.mute.ack"
+    type: Literal["slot.mute.ack"] = "slot.mute.ack"
+    muted: bool
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_mute_ack(self)
+
+
+class SlotDtmfEvent(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.dtmf"
+    type: Literal["slot.dtmf"] = "slot.dtmf"
+    direction: DtmfDirection
+    digits: NonEmptyStr
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_dtmf(self)
+
+
+class VoicemailToneDetected(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "voicemail.tone"
+    type: Literal["voicemail.tone"] = "voicemail.tone"
+    frequency_hz: float
+    duration_ms: NonNegativeInt
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_voicemail_tone(self)
+
+
+class SlotAudioFixtureEvent(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "audio.fixture"
+    type: Literal["audio.fixture"] = "audio.fixture"
+    id: NonEmptyStr
+    state: AudioFixtureState
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_audio_fixture_event(self)
+
+
+class ToolCallProcessed(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "tool.processed"
+    type: Literal["tool.processed"] = "tool.processed"
+    call: NonEmptyStr
+    tool: NonEmptyStr
+    duration_ms: NonNegativeInt = 0
+    timed_out: bool = False
+    error: str | None = None
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_tool_call_processed(self)
+
+
+class ToolCallInterrupted(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "tool.interrupted"
+    type: Literal["tool.interrupted"] = "tool.interrupted"
+    call: NonEmptyStr
+    tool: NonEmptyStr
+    frame: NonNegativeInt
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_tool_call_interrupted(self)
+
+
+class SlotWarning(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.warning"
+    type: Literal["slot.warning"] = "slot.warning"
+    code: NonEmptyStr
+    message: str = ""
+    frame: NonNegativeInt = 0
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_warning(self)
+
+
+class SlotProsodyState(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.prosody"
+    type: Literal["slot.prosody"] = "slot.prosody"
+    frame: NonNegativeInt
+    voiced: bool
+    tempo_norm: float
+    terminal_glide: float
+    valence: float
+    arousal: float
+    dominance: float
+    state_delta_active: bool
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_prosody(self)
 
 
 # ---------------------------------------------------------------------------
@@ -666,6 +927,13 @@ class ReasonError(SlotError):
 
 class LiveCommandHandler(Protocol[T_co]):
     def on_slot_end(self, command: SlotEnd) -> T_co: ...
+    def on_slot_mute(self, command: SlotMute) -> T_co: ...
+    def on_slot_reset(self, command: SlotReset) -> T_co: ...
+    def on_slot_prompt_update(self, command: SlotPromptUpdate) -> T_co: ...
+    def on_slot_external_id(self, command: SlotExternalId) -> T_co: ...
+    def on_slot_dtmf_send(self, command: SlotDtmfCommand) -> T_co: ...
+    def on_slot_audio_fixture(self, command: SlotAudioFixture) -> T_co: ...
+    def on_slot_no_response(self, command: SlotChooseNoResponse) -> T_co: ...
     def on_say_cancel(self, command: SayCancel) -> T_co: ...
     def on_tool_call(self, command: ToolCall) -> T_co: ...
     def on_reason_request(self, command: ReasonRequest) -> T_co: ...
@@ -677,6 +945,18 @@ class LiveServerEventHandler(Protocol[T_co]):
     def on_slot_dropped(self, event: SlotDropped) -> T_co: ...
     def on_slot_degraded(self, event: SlotDegraded) -> T_co: ...
     def on_slot_usage(self, event: SlotUsage) -> T_co: ...
+    def on_speech_activity(self, event: SlotSpeechActivity) -> T_co: ...
+    def on_response_interrupted(self, event: ResponseInterrupted) -> T_co: ...
+    def on_input_cancelled(self, event: InputCancelled) -> T_co: ...
+    def on_assistant_no_response(self, event: AssistantChoseNotToRespond) -> T_co: ...
+    def on_slot_mute_ack(self, event: SlotMuteAck) -> T_co: ...
+    def on_slot_dtmf(self, event: SlotDtmfEvent) -> T_co: ...
+    def on_voicemail_tone(self, event: VoicemailToneDetected) -> T_co: ...
+    def on_audio_fixture_event(self, event: SlotAudioFixtureEvent) -> T_co: ...
+    def on_tool_call_processed(self, event: ToolCallProcessed) -> T_co: ...
+    def on_tool_call_interrupted(self, event: ToolCallInterrupted) -> T_co: ...
+    def on_slot_warning(self, event: SlotWarning) -> T_co: ...
+    def on_slot_prosody(self, event: SlotProsodyState) -> T_co: ...
     def on_agent_text(self, event: AgentText) -> T_co: ...
     def on_thought_done(self, event: ThoughtDone) -> T_co: ...
     def on_directive_read(self, event: DirectiveRead) -> T_co: ...
@@ -719,11 +999,38 @@ class Transcript(_Wire):
 HandshakeCommand = SlotConfigure
 AdmissionAnswer = Annotated[Union[SlotAdmitted, SlotRefused], Field(discriminator="type")]
 LiveClientSlotCommand = Annotated[
-    Union[SlotEnd, SayCancel, ToolCall, ReasonRequest, ReasonCancel],
+    Union[
+        SlotEnd,
+        SlotMute,
+        SlotReset,
+        SlotPromptUpdate,
+        SlotExternalId,
+        SlotDtmfCommand,
+        SlotAudioFixture,
+        SlotChooseNoResponse,
+        SayCancel,
+        ToolCall,
+        ReasonRequest,
+        ReasonCancel,
+    ],
     Field(discriminator="type"),
 ]
 ClientSlotCommand = Annotated[
-    Union[SlotConfigure, SlotEnd, SayCancel, ToolCall, ReasonRequest, ReasonCancel],
+    Union[
+        SlotConfigure,
+        SlotEnd,
+        SlotMute,
+        SlotReset,
+        SlotPromptUpdate,
+        SlotExternalId,
+        SlotDtmfCommand,
+        SlotAudioFixture,
+        SlotChooseNoResponse,
+        SayCancel,
+        ToolCall,
+        ReasonRequest,
+        ReasonCancel,
+    ],
     Field(discriminator="type"),
 ]
 ReasonStreamEvent = Annotated[
@@ -736,6 +1043,18 @@ LiveServerSlotEvent = Annotated[
         SlotDropped,
         SlotDegraded,
         SlotUsage,
+        SlotSpeechActivity,
+        ResponseInterrupted,
+        InputCancelled,
+        AssistantChoseNotToRespond,
+        SlotMuteAck,
+        SlotDtmfEvent,
+        VoicemailToneDetected,
+        SlotAudioFixtureEvent,
+        ToolCallProcessed,
+        ToolCallInterrupted,
+        SlotWarning,
+        SlotProsodyState,
         AgentText,
         ThoughtDone,
         DirectiveRead,
@@ -756,6 +1075,18 @@ ServerSlotEvent = Annotated[
         SlotDropped,
         SlotDegraded,
         SlotUsage,
+        SlotSpeechActivity,
+        ResponseInterrupted,
+        InputCancelled,
+        AssistantChoseNotToRespond,
+        SlotMuteAck,
+        SlotDtmfEvent,
+        VoicemailToneDetected,
+        SlotAudioFixtureEvent,
+        ToolCallProcessed,
+        ToolCallInterrupted,
+        SlotWarning,
+        SlotProsodyState,
         AgentText,
         ThoughtDone,
         DirectiveRead,
@@ -780,6 +1111,25 @@ SlotControl = Annotated[
         SlotBundle,
         SlotDropped,
         SlotDegraded,
+        SlotSpeechActivity,
+        ResponseInterrupted,
+        InputCancelled,
+        AssistantChoseNotToRespond,
+        SlotMute,
+        SlotMuteAck,
+        SlotReset,
+        SlotPromptUpdate,
+        SlotExternalId,
+        SlotDtmfCommand,
+        SlotDtmfEvent,
+        VoicemailToneDetected,
+        SlotAudioFixture,
+        SlotAudioFixtureEvent,
+        SlotChooseNoResponse,
+        ToolCallProcessed,
+        ToolCallInterrupted,
+        SlotWarning,
+        SlotProsodyState,
         AgentText,
         ThoughtDone,
         SayCancel,
