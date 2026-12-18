@@ -8,6 +8,34 @@ from dataclasses import dataclass
 from typing import Any
 
 from .frames import GatewayControlFrame
+from .slot import (
+    AgentText,
+    AssistantChoseNotToRespond,
+    DirectiveRead,
+    Firing,
+    InputCancelled,
+    LiveServerSlotEvent,
+    LiveSlotEvent,
+    ResponseInterrupted,
+    SlotAudioFixtureEvent,
+    SlotBundle,
+    SlotDegraded,
+    SlotDropped,
+    SlotDtmfEvent,
+    SlotMuteAck,
+    SlotProsodyState,
+    SlotSpeechActivity,
+    SlotUsage,
+    SlotWarning,
+    SpeechRole,
+    ThoughtDone,
+    ToolCall,
+    ToolCallInterrupted,
+    ToolCallProcessed,
+    ToolGate,
+    VoicemailToneDetected,
+    parse_live_server_event,
+)
 from .wire import (
     AgentStateEvent,
     ConversationBargeInEvent as BargeInEvent,
@@ -26,40 +54,98 @@ from .wire import (
     IdentityEvent,
     IntonationTerminal,
     MomentRecordEvent,
+    SpeakerVerdictEvent,
     TextEvent,
     TranscriptDelta,
     TranscriptEvent,
-    parse_conversation_event,
-    parse_gateway_model_event,
+    TranscriptRevisionEvent,
+    WireEventType,
     parse_identity_payload,
     parse_room_event,
     parse_transcript_payload,
 )
 
+
+class SlotEventType(WireEventType):
+    """Canonical ``0x03`` control event types emitted by the full-duplex speech slot."""
+
+    AGENT_TEXT = AgentText.WIRE_TYPE
+    ASSISTANT_NO_RESPONSE = AssistantChoseNotToRespond.WIRE_TYPE
+    AUDIO_FIXTURE = SlotAudioFixtureEvent.WIRE_TYPE
+    BUNDLE = SlotBundle.WIRE_TYPE
+    DEGRADED = SlotDegraded.WIRE_TYPE
+    DIRECTIVE_FIRING = Firing.WIRE_TYPE
+    DIRECTIVE_READ = DirectiveRead.WIRE_TYPE
+    DROPPED = SlotDropped.WIRE_TYPE
+    DTMF = SlotDtmfEvent.WIRE_TYPE
+    INPUT_CANCELLED = InputCancelled.WIRE_TYPE
+    MUTE_ACK = SlotMuteAck.WIRE_TYPE
+    PROSODY = SlotProsodyState.WIRE_TYPE
+    RESPONSE_INTERRUPTED = ResponseInterrupted.WIRE_TYPE
+    SPEECH_ACTIVITY = SlotSpeechActivity.WIRE_TYPE
+    THOUGHT_DONE = ThoughtDone.WIRE_TYPE
+    TOOL_CALL = ToolCall.WIRE_TYPE
+    TOOL_GATE = ToolGate.WIRE_TYPE
+    TOOL_INTERRUPTED = ToolCallInterrupted.WIRE_TYPE
+    TOOL_PROCESSED = ToolCallProcessed.WIRE_TYPE
+    USAGE = SlotUsage.WIRE_TYPE
+    VOICEMAIL_TONE = VoicemailToneDetected.WIRE_TYPE
+    WARNING = SlotWarning.WIRE_TYPE
+
+
 __all__ = [
     "AgentStateEvent",
+    "AgentText",
     "AgentToolEvent",
     "AgentToolStatusEvent",
+    "AssistantChoseNotToRespond",
     "BargeInEvent",
     "ConversationEvent",
+    "DirectiveRead",
     "EntitySpanEvent",
+    "Firing",
     "GatewayEvent",
     "IdentityEvent",
     "IdentityResolvedEvent",
+    "InputCancelled",
     "IntonationPhraseEvent",
     "IntonationTerminal",
+    "LiveServerSlotEvent",
+    "LiveSlotEvent",
     "ModelEvent",
     "MomentRecordEvent",
     "NewSpeakerEvent",
     "ProminenceEvent",
     "ReadyEvent",
+    "ResponseInterrupted",
+    "SlotAudioFixtureEvent",
+    "SlotBundle",
+    "SlotDegraded",
+    "SlotDropped",
+    "SlotDtmfEvent",
+    "SlotEventType",
+    "SlotMuteAck",
+    "SlotProsodyState",
+    "SlotSpeechActivity",
+    "SlotUsage",
+    "SlotWarning",
     "SpeakerChangeEvent",
+    "SpeakerVerdictEvent",
+    "SpeechRole",
     "StateDeltaEvent",
     "TextEvent",
+    "ThoughtDone",
+    "ToolCall",
+    "ToolCallInterrupted",
+    "ToolCallProcessed",
+    "ToolGate",
     "TranscriptDelta",
     "TranscriptEvent",
+    "TranscriptRevisionEvent",
     "TurnBoundaryEvent",
+    "VoicemailToneDetected",
     "parse_control_event",
+    "parse_live_server_event",
     "parse_room_event",
 ]
 
@@ -70,7 +156,17 @@ class ReadyEvent:
 
 
 GatewayEvent = (
-    ReadyEvent | TextEvent | IdentityEvent | TranscriptEvent | ModelEvent | ConversationEvent
+    ReadyEvent
+    | AgentStateEvent
+    | TextEvent
+    | IdentityEvent
+    | TranscriptEvent
+    | TranscriptRevisionEvent
+    | SpeakerVerdictEvent
+    | MomentRecordEvent
+    | ModelEvent
+    | ConversationEvent
+    | LiveServerSlotEvent
 )
 
 
@@ -89,11 +185,13 @@ def parse_control_event(frame: GatewayControlFrame) -> GatewayEvent | None:
         return ReadyEvent()
     if frame.kind == GatewayControlFrame.TEXT:
         return TextEvent(text=frame.payload.decode("utf-8", errors="replace"))
+    if frame.kind == GatewayControlFrame.CONTROL:
+        return parse_live_server_event(frame.payload)
     body = _json_object(frame.payload)
     if body is None:
         return None
     if frame.kind == GatewayControlFrame.EVENT:
-        return parse_gateway_model_event(body) or parse_conversation_event(body)
+        return parse_room_event(body)
     if frame.kind == GatewayControlFrame.TRANSCRIPT:
         return parse_transcript_payload(body)
     if frame.kind == GatewayControlFrame.IDENTITY:

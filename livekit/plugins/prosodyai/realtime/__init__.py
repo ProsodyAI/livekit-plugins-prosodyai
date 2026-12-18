@@ -5,6 +5,8 @@ from .realtime_model import (
     DuplexSession,
     GatewayEventType,
     RoomEventType,
+    SlotEventType,
+    SlotProsodyState,
     TurnBoundaryEvent,
 )
 
@@ -15,6 +17,8 @@ __all__ = [
     "DuplexSession",
     "GatewayEventType",
     "RoomEventType",
+    "SlotEventType",
+    "SlotProsodyState",
     "TurnBoundaryEvent",
 ]
 
