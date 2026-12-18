@@ -208,6 +208,12 @@ class AudioFixtureState(StrEnum):
     PLAYED = "played"
 
 
+class OverlapKind(StrEnum):
+    BACKCHANNEL = "backchannel"
+    INTERRUPTION = "interruption"
+    FALSE_INTERRUPTION = "false_interruption"
+
+
 class PronunciationEntry(_Wire):
     word: NonEmptyStr
     pronunciation: NonEmptyStr
@@ -529,6 +535,39 @@ class SlotChooseNoResponse(LiveSlotCommand):
         return handler.on_slot_no_response(self)
 
 
+class SlotSpeakerContext(LiveSlotCommand):
+    """Verified caller lineage switch and optional speaker-relative acoustic baseline seed."""
+
+    WIRE_TYPE: ClassVar[str] = "slot.speaker_context"
+    type: Literal["slot.speaker_context"] = "slot.speaker_context"
+    person_id: NonEmptyStr
+    speaker_id: str | None = None
+    resumed: bool = False
+    trunk_baseline: tuple[float, ...] = ()
+    trunk_state: tuple[float, ...] = ()
+    prosody_embedding: tuple[float, ...] = ()
+    valence: float | None = None
+    arousal: float | None = None
+    dominance: float | None = None
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_speaker_context(self)
+
+
+class SlotVoiceTarget(LiveSlotCommand):
+    """Mid-call update of the slot's output voice or prosody target condition."""
+
+    WIRE_TYPE: ClassVar[str] = "slot.voice_target"
+    type: Literal["slot.voice_target"] = "slot.voice_target"
+    voice: str | None = None
+    voice_fetch: str | None = None
+    prosody_condition: tuple[float, ...] = ()
+    clear: bool = False
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_voice_target(self)
+
+
 class SessionEvent(LiveSlotEvent, ABC):
     """Live session health, bundle seating, and final usage events."""
 
@@ -714,6 +753,17 @@ class SlotProsodyState(SessionEvent):
 
     def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
         return handler.on_slot_prosody(self)
+
+
+class BackchannelEmitted(SessionEvent):
+    WIRE_TYPE: ClassVar[str] = "slot.backchannel"
+    type: Literal["slot.backchannel"] = "slot.backchannel"
+    frame: NonNegativeInt
+    token: str = ""
+    overlap_kind: OverlapKind = OverlapKind.BACKCHANNEL
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_backchannel_emitted(self)
 
 
 # ---------------------------------------------------------------------------
@@ -932,6 +982,8 @@ class LiveCommandHandler(Protocol[T_co]):
     def on_slot_dtmf_send(self, command: SlotDtmfCommand) -> T_co: ...
     def on_slot_audio_fixture(self, command: SlotAudioFixture) -> T_co: ...
     def on_slot_no_response(self, command: SlotChooseNoResponse) -> T_co: ...
+    def on_slot_speaker_context(self, command: SlotSpeakerContext) -> T_co: ...
+    def on_slot_voice_target(self, command: SlotVoiceTarget) -> T_co: ...
     def on_say_cancel(self, command: SayCancel) -> T_co: ...
     def on_tool_call(self, command: ToolCall) -> T_co: ...
     def on_reason_request(self, command: ReasonRequest) -> T_co: ...
@@ -955,6 +1007,7 @@ class LiveServerEventHandler(Protocol[T_co]):
     def on_tool_call_interrupted(self, event: ToolCallInterrupted) -> T_co: ...
     def on_slot_warning(self, event: SlotWarning) -> T_co: ...
     def on_slot_prosody(self, event: SlotProsodyState) -> T_co: ...
+    def on_backchannel_emitted(self, event: BackchannelEmitted) -> T_co: ...
     def on_agent_text(self, event: AgentText) -> T_co: ...
     def on_thought_done(self, event: ThoughtDone) -> T_co: ...
     def on_directive_read(self, event: DirectiveRead) -> T_co: ...
@@ -1006,6 +1059,8 @@ LiveClientSlotCommand = Annotated[
         SlotDtmfCommand,
         SlotAudioFixture,
         SlotChooseNoResponse,
+        SlotSpeakerContext,
+        SlotVoiceTarget,
         SayCancel,
         ToolCall,
         ReasonRequest,
@@ -1024,6 +1079,8 @@ ClientSlotCommand = Annotated[
         SlotDtmfCommand,
         SlotAudioFixture,
         SlotChooseNoResponse,
+        SlotSpeakerContext,
+        SlotVoiceTarget,
         SayCancel,
         ToolCall,
         ReasonRequest,
@@ -1053,6 +1110,7 @@ LiveServerSlotEvent = Annotated[
         ToolCallInterrupted,
         SlotWarning,
         SlotProsodyState,
+        BackchannelEmitted,
         AgentText,
         ThoughtDone,
         DirectiveRead,
@@ -1085,6 +1143,7 @@ ServerSlotEvent = Annotated[
         ToolCallInterrupted,
         SlotWarning,
         SlotProsodyState,
+        BackchannelEmitted,
         AgentText,
         ThoughtDone,
         DirectiveRead,
@@ -1124,10 +1183,13 @@ SlotControl = Annotated[
         SlotAudioFixture,
         SlotAudioFixtureEvent,
         SlotChooseNoResponse,
+        SlotSpeakerContext,
+        SlotVoiceTarget,
         ToolCallProcessed,
         ToolCallInterrupted,
         SlotWarning,
         SlotProsodyState,
+        BackchannelEmitted,
         AgentText,
         ThoughtDone,
         SayCancel,
