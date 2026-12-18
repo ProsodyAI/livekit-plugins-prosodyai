@@ -30,11 +30,18 @@ from livekit.agents.utils import is_given
 
 from ..bridge import FullDuplexBridge
 from ..events import (
+    AgentText,
     AgentToolStatusEvent,
     BargeInEvent,
     GatewayEvent,
+    LiveSlotEvent,
     ReadyEvent,
+    SlotEventType,
+    SlotProsodyState,
+    SlotSpeechActivity,
+    SpeechRole,
     TextEvent,
+    ToolCall,
     TranscriptEvent,
     TurnBoundaryEvent,
 )
@@ -46,7 +53,7 @@ from ..thinking import (
     ToolResult,
     ToolsUpdate,
 )
-from ..tracks import Intent
+from ..tracks import HamtTransitionFrame, Intent, StateGraphDelta
 from ..wire import (
     ConversationEventType,
     GatewayEventType,
@@ -64,6 +71,8 @@ __all__ = [
     "DuplexSession",
     "GatewayEventType",
     "RoomEventType",
+    "SlotEventType",
+    "SlotProsodyState",
     "TurnBoundaryEvent",
 ]
 
@@ -170,15 +179,30 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         self._bridge_task: asyncio.Task[None] | None = None
         self._input_resampler: rtc.AudioResampler | None = None
         self._closed = False
+        self._muted = False
+        self._latest_prosody_state: SlotProsodyState | None = None
         #: Thinking-track messages, in order, sent once the call is open.
         self._controls = utils.aio.Chan[BaseModel]()
         self._controls_task: asyncio.Task[None] | None = None
+
+    @property
+    def latest_prosody_state(self) -> SlotProsodyState | None:
+        """Most recent ``SlotProsodyState`` emitted by the speech slot's embedded ProsodySSM."""
+        return self._latest_prosody_state
 
     def _emit_plugin(self, name: WireEventType, event: object) -> None:
         self.emit(name, event)
         self._model.emit(name, event)
 
     # ------------------------------------------------------------- audio in
+
+    def mute_input(self) -> None:
+        """Mute uplink microphone audio while keeping the 80 ms audio clock advancing."""
+        self._muted = True
+
+    def unmute_input(self) -> None:
+        """Restore uplink microphone audio."""
+        self._muted = False
 
     @utils.log_exceptions(logger=logger)
     def push_audio(self, frame: rtc.AudioFrame) -> None:
@@ -187,8 +211,9 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         if self._bridge_task is None:
             self._start_bridge()
         for resampled in self._resample_audio(frame):
+            pcm = bytes(len(resampled.data)) if self._muted else bytes(resampled.data)
             with contextlib.suppress(utils.aio.ChanClosed):
-                self._uplink.send_nowait(bytes(resampled.data))
+                self._uplink.send_nowait(pcm)
 
     def _resample_audio(self, frame: rtc.AudioFrame) -> Iterator[rtc.AudioFrame]:
         if self._input_resampler is not None:
@@ -233,6 +258,63 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                 self._controls.send_nowait(control)
 
     # ------------------------------------------------------- thinking track
+
+    def append_instructions(self, text: str, *, thought_id: str | None = None) -> None:
+        """Append a standing instruction rule onto the session's ``Intent.INSTRUCTIONS`` track."""
+        cleaned = text.strip()
+        if cleaned:
+            self._control(
+                ThoughtWrite(
+                    id=thought_id,
+                    text=cleaned,
+                    intent=Intent.INSTRUCTIONS,
+                )
+            )
+
+    def append_thinking(
+        self,
+        text: str = "",
+        *,
+        thought_id: str | None = None,
+        state_root: str | None = None,
+        parent_root: str | None = None,
+        graph_delta: StateGraphDelta | None = None,
+        transition_frame: HamtTransitionFrame | None = None,
+    ) -> None:
+        """Write silent context or a Merkle-HAMT transition onto the ``Intent.KNOW`` track."""
+        cleaned = text.strip()
+        if not cleaned and transition_frame is None:
+            return
+        self._control(
+            ThoughtWrite(
+                id=thought_id,
+                text=cleaned,
+                intent=Intent.KNOW,
+                state_root=state_root,
+                parent_root=parent_root,
+                graph_delta=graph_delta,
+                transition_frame=transition_frame,
+            )
+        )
+
+    def append_commentary(
+        self,
+        text: str,
+        *,
+        thought_id: str | None = None,
+        interruptible: bool = True,
+    ) -> None:
+        """Ask the speech model to speak this guidance aloud via ``Intent.COMMENTARY``."""
+        cleaned = text.strip()
+        if cleaned:
+            self._control(
+                ThoughtWrite(
+                    id=thought_id,
+                    text=cleaned,
+                    intent=Intent.COMMENTARY,
+                    interruptible=interruptible,
+                )
+            )
 
     def think(self, text: str, *, say: bool = False) -> None:
         """Tell the speech model something. It holds it as context, or with
@@ -296,8 +378,50 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                 )
                 self._emit_plugin(event.TYPE, event)
             return
+        if isinstance(event, AgentText):
+            if event.piece and not self._closed:
+                self.emit(
+                    "transcript_delta",
+                    llm.DuplexOutputTranscriptDelta(text=event.piece),
+                )
+                self._emit_plugin(SlotEventType.AGENT_TEXT, event)
+            return
         if isinstance(event, TranscriptEvent):
             self._on_transcript(event)
+            return
+        if isinstance(event, SlotProsodyState):
+            self._latest_prosody_state = event
+            self._emit_plugin(SlotEventType.PROSODY, event)
+            return
+        if isinstance(event, SlotSpeechActivity):
+            if event.role is SpeechRole.USER and not self._closed:
+                if event.active:
+                    self.emit("input_speech_started", llm.InputSpeechStartedEvent())
+                else:
+                    self.emit(
+                        "input_speech_stopped",
+                        llm.InputSpeechStoppedEvent(user_transcription_enabled=True),
+                    )
+            self._emit_plugin(SlotEventType.SPEECH_ACTIVITY, event)
+            return
+        if isinstance(event, ToolCall):
+            if not self._closed:
+                self.emit(
+                    "function_call",
+                    llm.FunctionCall(
+                        call_id=event.call,
+                        name=event.tool,
+                        arguments=json.dumps(event.arguments),
+                    ),
+                )
+            self._emit_plugin(SlotEventType.TOOL_CALL, event)
+            return
+        if isinstance(event, LiveSlotEvent):
+            try:
+                slot_event_type = SlotEventType(event.wire_type)
+            except ValueError:
+                return
+            self._emit_plugin(slot_event_type, event)
             return
         if isinstance(event, AgentToolStatusEvent) and event.status is ToolCallStatus.STARTED:
             # The call decided one of this agent's tools should run. LiveKit
@@ -310,6 +434,8 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                     arguments=json.dumps(event.arguments),
                 ),
             )
+        if isinstance(event, BargeInEvent) and not event.resolved and not self._closed:
+            self.emit("input_speech_started", llm.InputSpeechStartedEvent())
         if event.TYPE is None:
             return
         self._emit_plugin(event.TYPE, event)
@@ -343,7 +469,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         return self._tools
 
     async def _update_instructions(self, instructions: str) -> None:
-        self.think(instructions)
+        self.append_instructions(instructions)
 
     async def _append_items(self, items: list[llm.ChatItem]) -> None:
         for item in items:
@@ -356,7 +482,10 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                     )
                 )
             elif isinstance(item, llm.ChatMessage) and item.text_content:
-                self.think(item.text_content)
+                if item.role == "system":
+                    self.append_instructions(item.text_content)
+                else:
+                    self.append_thinking(item.text_content)
 
     async def _update_tools(self, tools: list[llm.Tool]) -> None:
         self._tools = llm.ToolContext(tools)
@@ -381,7 +510,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         """Ask the model to speak now, from these instructions."""
         del tool_choice, tools
         if is_given(instructions):
-            self.think(instructions, say=True)
+            self.append_commentary(instructions)
 
     def _update_options(
         self, *, tool_choice: NotGivenOr[llm.ToolChoice | None] = NOT_GIVEN

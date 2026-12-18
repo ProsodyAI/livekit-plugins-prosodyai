@@ -76,6 +76,8 @@ class SessionOptions(BaseModel):
     voice: _NonEmptyStr | None = None
     capabilities: tuple[_NonEmptyStr, ...] = ()
     reasoning_model: _NonEmptyStr | None = None
+    semantic_authority_base: _NonEmptyStr | None = None
+    semantic_context_id: _NonEmptyStr | None = None
 
     def query_params(self) -> dict[str, str]:
         params: dict[str, str] = {}
@@ -85,6 +87,10 @@ class SessionOptions(BaseModel):
             params["capabilities"] = ",".join(self.capabilities)
         if self.reasoning_model is not None:
             params["reasoning_model"] = self.reasoning_model
+        if self.semantic_authority_base is not None:
+            params["semantic_authority_base"] = self.semantic_authority_base
+        if self.semantic_context_id is not None:
+            params["semantic_context_id"] = self.semantic_context_id
         return params
 
 
@@ -183,7 +189,8 @@ class GatewaySession:
         socket = self._socket
         if socket is None:
             return
-        await socket.send(bytes([KIND_CONTROL]) + control.model_dump_json().encode("utf-8"))
+        payload = control.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")
+        await socket.send(bytes([KIND_CONTROL]) + payload)
 
     async def send_audio(self, samples: np.ndarray) -> None:
         socket = self._socket
