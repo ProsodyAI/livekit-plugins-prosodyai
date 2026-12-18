@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError
 from livekit import rtc
 
 from .events import AgentToolStatusEvent, GatewayEvent
-from .thinking import ClientControlType, ToolDefinition, ToolResult, ToolsUpdate
+from .thinking import ToolDefinition, ToolResult, ToolsUpdate
 from .wire import ToolCallStatus
 
 logger = logging.getLogger(__name__)
@@ -115,7 +115,7 @@ class RoomTools:
         return bool(gone)
 
     async def _announce(self) -> None:
-        await self._send(ToolsUpdate(type=ClientControlType.TOOLS_UPDATE, tools=self.tools))
+        await self._send(ToolsUpdate(tools=self.tools))
 
     def observe(self, event: GatewayEvent) -> None:
         if not isinstance(event, AgentToolStatusEvent) or event.status != ToolCallStatus.STARTED:
@@ -152,11 +152,7 @@ class RoomTools:
             await self._result(call_id, output=reply.output or "")
 
     async def _result(self, call_id: str, *, output: str = "", error: Optional[str] = None) -> None:
-        await self._send(
-            ToolResult(
-                type=ClientControlType.TOOL_RESULT, call_id=call_id, output=output, error=error
-            )
-        )
+        await self._send(ToolResult(call_id=call_id, output=output, error=error))
 
     async def aclose(self) -> None:
         for task in list(self._tasks):
