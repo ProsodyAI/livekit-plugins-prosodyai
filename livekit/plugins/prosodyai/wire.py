@@ -428,6 +428,10 @@ class TranscriptDelta(WireShape):
     tempo_sps: Optional[float] = None
     terminal_glide_st: Optional[float] = None
     prominent: Optional[bool] = None
+    # A bounded phonetic onset that can support speaker attribution without
+    # changing the RNNT word, its timestamps, or its result identity.
+    acoustic_support_start_ms: Optional[int] = None
+    acoustic_support_end_ms: Optional[int] = None
 
 
 @dataclass(frozen=True)
