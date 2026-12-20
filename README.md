@@ -53,7 +53,7 @@ from livekit.agents import Agent, AgentSession
 from livekit.plugins import prosodyai
 
 model = prosodyai.DuplexModel(
-    voice="semplex",          # optional speech backend selector ("semplex" or signed call_binding)
+    voice="semplex",  # optional speech backend selector ("semplex" or signed call_binding)
     # api_key=..., base_url=..., call_binding=...
 )
 session = AgentSession(llm=model)
@@ -73,8 +73,10 @@ Because a full-duplex model runs continuously on the audio clock rather than wai
 ```python
 duplex = session.current_agent.duplex_session
 
-duplex.think("The caller is a premium customer.")                 # Intent.know (background context)
-duplex.think("Tell the caller their refund was approved.", say=True)  # Intent.commentary (speak now)
+duplex.think("The caller is a premium customer.")  # Intent.know (background context)
+duplex.think(
+    "Tell the caller their refund was approved.", say=True
+)  # Intent.commentary (speak now)
 ```
 
 Standard LiveKit `@function_tool` definitions on `Agent` are forwarded via `ToolsUpdate` and executed automatically when `ToolCall` arrives. For client-hosted browser/device tools over LiveKit RPC (`prosodyai.tools` manifest + `prosodyai.tool.<name>` handlers; compatible with `@prosodyai/sdk`'s `registerRoomTools`):
@@ -83,8 +85,8 @@ Standard LiveKit `@function_tool` definitions on `Agent` are forwarded via `Tool
 from livekit.plugins.prosodyai import RoomTools
 
 tools = RoomTools(ctx.room, bridge.send_control)
-await tools.collect()      # once the gateway session is open
-tools.observe(event)       # for every gateway event emitted by the bridge
+await tools.collect()  # once the gateway session is open
+tools.observe(event)  # for every gateway event emitted by the bridge
 ```
 
 ### 3. Acoustic Events, Speaker Identity & Neural Interruption Gating
@@ -109,8 +111,18 @@ For acoustic barge-in and backchannel classification without heuristic RMS/VAD t
 
 ```python
 from livekit.plugins.prosodyai.dialogue import (
-    Action, Condition, Delivery, DialoguePolicy, Entails, Established,
-    Inject, Perform, Realization, Requirement, Rule, Scope,
+    Action,
+    Condition,
+    Delivery,
+    DialoguePolicy,
+    Entails,
+    Established,
+    Inject,
+    Perform,
+    Realization,
+    Requirement,
+    Rule,
+    Scope,
 )
 from livekit.plugins.prosodyai.directives import ListDirectivesResponse
 ```
