@@ -7,6 +7,7 @@ WebSocket transport.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from .frames import (
     GatewayControlFrame,
     OpusFrameCodec,
 )
+from .slot import MultilingualMode, PronunciationEntry, TurnTakingProfile
 from .wire import KIND_CONTROL
 
 REALTIME_PATH = "/v1/realtime"
@@ -54,6 +56,7 @@ __all__ = [
     "GatewayEnvError",
     "GatewaySession",
     "SessionOptions",
+    "gateway_http_origin",
     "gateway_ws_url",
 ]
 
@@ -65,7 +68,7 @@ class GatewayEnvError(RuntimeError):
 
 
 class SessionOptions(BaseModel):
-    """Validated on-demand speech, listening, and reasoning component selection.
+    """Validated on-demand speech, listening, bundle, and reasoning selection.
 
     Forwarded on the ``/v1/realtime`` query string when not overridden by a
     gateway-signed ``call_binding`` JWT.
@@ -78,6 +81,28 @@ class SessionOptions(BaseModel):
     reasoning_model: _NonEmptyStr | None = None
     semantic_authority_base: _NonEmptyStr | None = None
     semantic_context_id: _NonEmptyStr | None = None
+    # Compiled directive bundle + directed SemPlex control
+    bundle: _NonEmptyStr | None = None
+    bundle_fetch: _NonEmptyStr | None = None
+    directed: bool | None = None
+    # Full SemPlex / Phonic slot tuning options
+    role_prompt: _NonEmptyStr | None = None
+    voice_prompt: _NonEmptyStr | None = None
+    voice_fetch: _NonEmptyStr | None = None
+    turn_taking: TurnTakingProfile | None = None
+    min_words_to_interrupt: int | None = None
+    speech_presence_threshold: float | None = None
+    audio_speed: float | None = None
+    default_language: _NonEmptyStr | None = None
+    additional_languages: tuple[_NonEmptyStr, ...] = ()
+    multilingual_mode: MultilingualMode | None = None
+    push_to_talk: bool | None = None
+    boosted_keywords: tuple[_NonEmptyStr, ...] = ()
+    pronunciation_dictionary: tuple[PronunciationEntry, ...] = ()
+    detect_voicemail_tone: bool | None = None
+    enable_backchannel: bool | None = None
+    backchannel_aggressiveness: float | None = None
+    external_id: _NonEmptyStr | None = None
 
     def query_params(self) -> dict[str, str]:
         params: dict[str, str] = {}
@@ -91,7 +116,63 @@ class SessionOptions(BaseModel):
             params["semantic_authority_base"] = self.semantic_authority_base
         if self.semantic_context_id is not None:
             params["semantic_context_id"] = self.semantic_context_id
+        if self.bundle is not None:
+            params["bundle"] = self.bundle
+        if self.bundle_fetch is not None:
+            params["bundle_fetch"] = self.bundle_fetch
+        if self.directed is not None:
+            params["directed"] = "true" if self.directed else "false"
+        if self.role_prompt is not None:
+            params["role_prompt"] = self.role_prompt
+        if self.voice_prompt is not None:
+            params["voice_prompt"] = self.voice_prompt
+        if self.voice_fetch is not None:
+            params["voice_fetch"] = self.voice_fetch
+        if self.turn_taking is not None:
+            params["turn_taking"] = self.turn_taking.value
+        if self.min_words_to_interrupt is not None:
+            params["min_words_to_interrupt"] = str(self.min_words_to_interrupt)
+        if self.speech_presence_threshold is not None:
+            params["speech_presence_threshold"] = str(self.speech_presence_threshold)
+        if self.audio_speed is not None:
+            params["audio_speed"] = str(self.audio_speed)
+        if self.default_language is not None:
+            params["default_language"] = self.default_language
+        if self.additional_languages:
+            params["additional_languages"] = ",".join(self.additional_languages)
+        if self.multilingual_mode is not None:
+            params["multilingual_mode"] = self.multilingual_mode.value
+        if self.push_to_talk is not None:
+            params["push_to_talk"] = "true" if self.push_to_talk else "false"
+        if self.boosted_keywords:
+            params["boosted_keywords"] = ",".join(self.boosted_keywords)
+        if self.pronunciation_dictionary:
+            params["pronunciation_dictionary"] = json.dumps(
+                [entry.model_dump() for entry in self.pronunciation_dictionary]
+            )
+        if self.detect_voicemail_tone is not None:
+            params["detect_voicemail_tone"] = "true" if self.detect_voicemail_tone else "false"
+        if self.enable_backchannel is not None:
+            params["enable_backchannel"] = "true" if self.enable_backchannel else "false"
+        if self.backchannel_aggressiveness is not None:
+            params["backchannel_aggressiveness"] = str(self.backchannel_aggressiveness)
+        if self.external_id is not None:
+            params["external_id"] = self.external_id
         return params
+
+
+def gateway_http_origin(base_url: str = DEFAULT_ORIGIN) -> str:
+    """Resolve an HTTP(S) origin from a gateway base or WebSocket URL."""
+    origin = base_url.strip().rstrip("/")
+    if origin.startswith("wss://"):
+        origin = "https://" + origin[6:]
+    elif origin.startswith("ws://"):
+        origin = "http://" + origin[5:]
+    if not origin.startswith(("http://", "https://")):
+        raise GatewayEnvError(f"not an origin: {base_url!r}")
+    if origin.endswith(REALTIME_PATH):
+        origin = origin[: -len(REALTIME_PATH)]
+    return origin
 
 
 def gateway_ws_url(

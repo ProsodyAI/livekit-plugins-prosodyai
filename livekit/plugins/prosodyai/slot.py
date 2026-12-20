@@ -750,9 +750,97 @@ class SlotProsodyState(SessionEvent):
     arousal: float
     dominance: float
     state_delta_active: bool
+    # Open-span Mamba-3 acoustic_state (all 10 heads; unbounded between committed turn/barge-in events)
+    rms_dbfs: float | None = None
+    peak_dbfs: float | None = None
+    f0_median_hz: float | None = None
+    f0_range_semitones: float | None = None
+    f0_slope_semitones_per_second: float | None = None
+    spectral_tilt_db_per_octave: float | None = None
+    voiced_ratio: float | None = None
+    pause_ratio: float | None = None
+    clipping_ratio: float | None = None
+    voice_onset_rate_hz: float | None = None
+    # Causal Mamba-3 frame-by-frame acoustic_frame + rolling variability (all 6 regression/std channels)
+    frame_rms_dbfs: float | None = None
+    frame_f0_hz: float | None = None
+    frame_spectral_tilt_db_per_octave: float | None = None
+    frame_rms_std_db: float | None = None
+    frame_f0_std_oct: float | None = None
+    frame_spectral_tilt_std: float | None = None
+    # Speaker-relative h_t - h_0 acoustic_change (all 9 delta heads)
+    rms_db_change: float | None = None
+    peak_db_change: float | None = None
+    f0_median_semitone_change: float | None = None
+    f0_range_semitone_change: float | None = None
+    f0_slope_semitones_per_second_change: float | None = None
+    spectral_tilt_db_per_octave_change: float | None = None
+    voiced_ratio_change: float | None = None
+    pause_ratio_change: float | None = None
+    voice_onset_rate_hz_change: float | None = None
+    # ProsodyGrid (all 7 channels: tempo + prominence + terminal glide)
+    tempo_sps: float | None = None
+    tempo_std: float | None = None
+    prominence_rate: float | None = None
+    prominence_peak: float | None = None
+    terminal_glide_mean: float | None = None
+    terminal_glide_std: float | None = None
+    # Continuation head (all 6 next-frame acoustic prediction channels)
+    continuation_rms_dbfs: float | None = None
+    continuation_f0_hz: float | None = None
+    continuation_spectral_tilt_db_per_octave: float | None = None
+    continuation_rms_std_db: float | None = None
+    continuation_f0_std_oct: float | None = None
+    continuation_spectral_tilt_std: float | None = None
+    # Committed conversation event flags & open-span duration
+    turn_boundary_active: bool = False
+    barge_in_active: bool = False
+    window_ms: NonNegativeInt | None = None
 
     def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
         return handler.on_slot_prosody(self)
+
+
+class SlotStateGraph(SessionEvent):
+    """Semantic HAMT / Merkle-StateGraph transition & tool-readiness readout."""
+
+    WIRE_TYPE: ClassVar[str] = "slot.state_graph"
+    type: Literal["slot.state_graph"] = "slot.state_graph"
+    state_root: str = ""
+    parent_root: str = ""
+    bundle: str = ""
+    seq: NonNegativeInt = 0
+    delta_sem: float = 0.0
+    added_datoms: NonNegativeInt = 0
+    removed_datoms: NonNegativeInt = 0
+    changed_datoms: NonNegativeInt = 0
+    executable_tools: tuple[str, ...] = ()
+    unready_tools: tuple[str, ...] = ()
+    tool_bindings: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    reasoner_prefix_ready: bool = False
+    frame: NonNegativeInt = 0
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_state_graph(self)
+
+
+class SlotFirstAudio(SessionEvent):
+    """Time-to-first-audio (TTFA) measurement for session open or turn/thought/reasoner trigger."""
+
+    WIRE_TYPE: ClassVar[str] = "slot.first_audio"
+    type: Literal["slot.first_audio"] = "slot.first_audio"
+    frame: NonNegativeInt = 0
+    audio_frame: NonNegativeInt = 0
+    ttfa_ms: NonNegativeInt = 0
+    trigger: str = ""
+    thought_id: str | None = None
+    reason_id: str | None = None
+    bundle: str = ""
+    state_root: str = ""
+    session_first: bool = False
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_slot_first_audio(self)
 
 
 class BackchannelEmitted(SessionEvent):
@@ -803,6 +891,8 @@ class ThoughtDone(SpeechEvent):
     spoken: NonNegativeInt
     total: NonNegativeInt
     outcome: ThoughtOutcome
+    state_root: str | None = None
+    ttfa_ms: NonNegativeInt | None = None
 
     def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
         return handler.on_thought_done(self)
@@ -909,6 +999,26 @@ class ReasonEvent(LiveSlotEvent, ABC):
         return False
 
 
+class ReasonStarted(ReasonEvent):
+    """Emitted immediately when a reasoning request hits the reasoning model."""
+
+    WIRE_TYPE: ClassVar[str] = "reason.started"
+    type: Literal["reason.started"] = "reason.started"
+    model: str = ""
+    backend: str = ""
+    grammar_constrained: bool = False
+    grammar_backend: str = ""
+    state_root: str = ""
+    bundle: str = ""
+    hamt_seq: NonNegativeInt = 0
+    ready_tools: tuple[str, ...] = ()
+    unready_tools: tuple[str, ...] = ()
+    frame: NonNegativeInt = 0
+
+    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
+        return handler.on_reason_started(self)
+
+
 class ReasonDelta(ReasonEvent):
     WIRE_TYPE: ClassVar[str] = "reason.delta"
     type: Literal["reason.delta"] = "reason.delta"
@@ -925,6 +1035,14 @@ class ReasonDone(ReasonEvent):
     completion_tokens: NonNegativeInt = 0
     cached_tokens: NonNegativeInt = 0
     finish: str = ""
+    model: str = ""
+    backend: str = ""
+    grammar_constrained: bool = False
+    grammar_backend: str = ""
+    ttft_ms: NonNegativeInt | None = None
+    duration_ms: NonNegativeInt | None = None
+    state_root: str = ""
+    bundle: str = ""
 
     @property
     def is_terminal(self) -> bool:
@@ -1007,6 +1125,8 @@ class LiveServerEventHandler(Protocol[T_co]):
     def on_tool_call_interrupted(self, event: ToolCallInterrupted) -> T_co: ...
     def on_slot_warning(self, event: SlotWarning) -> T_co: ...
     def on_slot_prosody(self, event: SlotProsodyState) -> T_co: ...
+    def on_slot_state_graph(self, event: SlotStateGraph) -> T_co: ...
+    def on_slot_first_audio(self, event: SlotFirstAudio) -> T_co: ...
     def on_backchannel_emitted(self, event: BackchannelEmitted) -> T_co: ...
     def on_agent_text(self, event: AgentText) -> T_co: ...
     def on_thought_done(self, event: ThoughtDone) -> T_co: ...
@@ -1014,6 +1134,7 @@ class LiveServerEventHandler(Protocol[T_co]):
     def on_firing(self, event: Firing) -> T_co: ...
     def on_tool_call(self, event: ToolCall) -> T_co: ...
     def on_tool_gate(self, event: ToolGate) -> T_co: ...
+    def on_reason_started(self, event: ReasonStarted) -> T_co: ...
     def on_reason_delta(self, event: ReasonDelta) -> T_co: ...
     def on_reason_done(self, event: ReasonDone) -> T_co: ...
     def on_reason_error(self, error: ReasonError) -> T_co: ...
@@ -1089,7 +1210,7 @@ ClientSlotCommand = Annotated[
     Field(discriminator="type"),
 ]
 ReasonStreamEvent = Annotated[
-    Union[ReasonDelta, ReasonDone, ReasonError],
+    Union[ReasonStarted, ReasonDelta, ReasonDone, ReasonError],
     Field(discriminator="type"),
 ]
 LiveServerSlotEvent = Annotated[
@@ -1110,6 +1231,8 @@ LiveServerSlotEvent = Annotated[
         ToolCallInterrupted,
         SlotWarning,
         SlotProsodyState,
+        SlotStateGraph,
+        SlotFirstAudio,
         BackchannelEmitted,
         AgentText,
         ThoughtDone,
@@ -1117,6 +1240,7 @@ LiveServerSlotEvent = Annotated[
         Firing,
         ToolCall,
         ToolGate,
+        ReasonStarted,
         ReasonDelta,
         ReasonDone,
         ReasonError,
@@ -1143,6 +1267,8 @@ ServerSlotEvent = Annotated[
         ToolCallInterrupted,
         SlotWarning,
         SlotProsodyState,
+        SlotStateGraph,
+        SlotFirstAudio,
         BackchannelEmitted,
         AgentText,
         ThoughtDone,
@@ -1150,6 +1276,7 @@ ServerSlotEvent = Annotated[
         Firing,
         ToolCall,
         ToolGate,
+        ReasonStarted,
         ReasonDelta,
         ReasonDone,
         ReasonError,
@@ -1189,6 +1316,8 @@ SlotControl = Annotated[
         ToolCallInterrupted,
         SlotWarning,
         SlotProsodyState,
+        SlotStateGraph,
+        SlotFirstAudio,
         BackchannelEmitted,
         AgentText,
         ThoughtDone,
@@ -1196,6 +1325,7 @@ SlotControl = Annotated[
         DirectiveRead,
         SlotEnd,
         ReasonRequest,
+        ReasonStarted,
         ReasonDelta,
         ReasonDone,
         ReasonError,
