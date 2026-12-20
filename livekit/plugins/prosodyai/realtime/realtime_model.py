@@ -39,6 +39,7 @@ from ..events import (
     LiveSlotEvent,
     OverlapKind,
     ReadyEvent,
+    ReasonError,
     ResponseInterrupted,
     SlotEventType,
     SlotProsodyState,
@@ -51,6 +52,7 @@ from ..events import (
     TranscriptEvent,
     TurnBoundaryEvent,
 )
+from ..frames import FRAME_MS
 from ..gateway import SAMPLE_RATE, GatewayConnection, SessionOptions
 from ..interruption import (
     NeuralAudioGate,
@@ -68,6 +70,7 @@ from ..thinking import (
 )
 from ..tracks import HamtTransitionFrame, Intent, StateGraphDelta
 from ..wire import (
+    AGENT_SPEAKER_ID,
     ConversationEventType,
     GatewayEventType,
     RoomEventType,
@@ -128,7 +131,7 @@ class DuplexModel(llm.DuplexModel, rtc.EventEmitter[WireEventType]):
                 or ``wss://api.prosodyai.app``. Defaults to the production origin.
             call_binding: Optional signed gateway call-binding token forwarded
                 from room dispatch metadata.
-            voice: Optional speech backend (``personaplex`` | ``gpt-live`` | ``phonic``).
+            voice: Optional gateway speech backend selection.
             capabilities: Optional listening capabilities (e.g. ``transcription``,
                 ``diarization``, ``acoustic_state``).
             reasoning_model: Optional reasoning model spec for tool/policy decisions.
@@ -218,6 +221,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         self._bridge: FullDuplexBridge | None = None
         self._bridge_task: asyncio.Task[None] | None = None
         self._input_resampler: rtc.AudioResampler | None = None
+        self._input_started_at: float | None = None
         self._closed = False
         self._muted = False
         self._user_speaking_from_activity = False
@@ -273,6 +277,8 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
     def push_audio(self, frame: rtc.AudioFrame) -> None:
         if self._closed:
             return
+        if self._input_started_at is None and frame.samples_per_channel:
+            self._input_started_at = time.time() - frame.samples_per_channel / frame.sample_rate
         if self._bridge_task is None:
             self._start_bridge()
         for resampled in self._resample_audio(frame):
@@ -449,7 +455,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                 self._gate.note_text_output()
                 self.emit(
                     "transcript_delta",
-                    llm.DuplexOutputTranscriptDelta(text=event.piece),
+                    llm.DuplexOutputTranscriptDelta(text=event.piece, start_ms=event.audio * FRAME_MS),
                 )
                 self._emit_plugin(SlotEventType.AGENT_TEXT, event)
             return
@@ -497,12 +503,8 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                 )
             self._emit_plugin(SlotEventType.TOOL_CALL, event)
             return
-        if isinstance(event, LiveSlotEvent):
-            try:
-                slot_event_type = SlotEventType(event.wire_type)
-            except ValueError:
-                return
-            self._emit_plugin(slot_event_type, event)
+        if isinstance(event, (LiveSlotEvent, ReasonError)):
+            self._emit_plugin(SlotEventType(event.wire_type), event)
             return
         if isinstance(event, AgentToolStatusEvent) and event.status is ToolCallStatus.STARTED:
             # The call decided one of this agent's tools should run. LiveKit
@@ -536,15 +538,27 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         # The room hears every delta, interim words included. The session's
         # transcription is the whole words: an interim is replaced, not said.
         self._emit_plugin(event.TYPE, event)
-        text = " ".join(delta.text for delta in event.deltas if delta.final and delta.text).strip()
-        if not text:
+        # The gateway also publishes completed assistant lines for room clients.
+        # LiveKit already got those fragments on the assistant output stream.
+        if self._closed or event.speaker_id == AGENT_SPEAKER_ID:
             return
+        words = [delta for delta in event.deltas if delta.final and delta.text.strip()]
+        if not words:
+            return
+        first = words[0]
+        # Gateway spans are on the input audio clock. The Python SDK expects epoch seconds.
+        turn_started_at = (
+            self._input_started_at + first.start_ms / 1000
+            if self._input_started_at is not None and 0 <= first.start_ms < first.end_ms
+            else None
+        )
         self.emit(
             "input_audio_transcription_completed",
             llm.InputTranscriptionCompleted(
                 item_id=utils.shortuuid("prosodyai-words-"),
-                transcript=text,
+                transcript=" ".join(delta.text for delta in words).strip(),
                 is_final=True,
+                turn_started_at=turn_started_at,
             ),
         )
 

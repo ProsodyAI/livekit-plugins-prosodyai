@@ -35,6 +35,15 @@ await session.start(
 
 The agent's instructions reach the model when the session starts and again whenever you change them.
 
+For SemPlex, select `voice="semplex"` on the plugin and point `base_url` at the
+ProsodyAI gateway. For signed room calls, the binding selects the backend. Use
+the same `DuplexModel` in audio simulations. LiveKit handles the transcript and
+session recording; register listeners on the model
+for Prosody-specific readouts such as `SlotEventType.PROSODY`,
+`ConversationEventType.STATE_DELTA`, and `ConversationEventType.INTONATION_PHRASE`.
+These events come from the live model stream. Legacy text fragments without
+source timing remain untimed.
+
 ## Tools
 
 Tools are ordinary LiveKit function tools on the agent. The call decides when one should run, LiveKit runs it, and the model speaks from the result. There is nothing to wire.

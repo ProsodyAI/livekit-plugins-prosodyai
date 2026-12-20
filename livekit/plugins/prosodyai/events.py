@@ -18,6 +18,9 @@ from .slot import (
     LiveServerSlotEvent,
     LiveSlotEvent,
     OverlapKind,
+    ReasonDelta,
+    ReasonDone,
+    ReasonError,
     ResponseInterrupted,
     SlotAudioFixtureEvent,
     SlotBundle,
@@ -86,6 +89,9 @@ class SlotEventType(WireEventType):
     INPUT_CANCELLED = InputCancelled.WIRE_TYPE
     MUTE_ACK = SlotMuteAck.WIRE_TYPE
     PROSODY = SlotProsodyState.WIRE_TYPE
+    REASON_DELTA = ReasonDelta.WIRE_TYPE
+    REASON_DONE = ReasonDone.WIRE_TYPE
+    REASON_ERROR = ReasonError.WIRE_TYPE
     RESPONSE_INTERRUPTED = ResponseInterrupted.WIRE_TYPE
     SPEECH_ACTIVITY = SlotSpeechActivity.WIRE_TYPE
     THOUGHT_DONE = ThoughtDone.WIRE_TYPE
@@ -123,6 +129,9 @@ __all__ = [
     "NewSpeakerEvent",
     "OverlapKind",
     "ProminenceEvent",
+    "ReasonDelta",
+    "ReasonDone",
+    "ReasonError",
     "ReadyEvent",
     "ResponseInterrupted",
     "SlotAudioFixtureEvent",
