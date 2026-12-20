@@ -102,6 +102,7 @@ class Thought(BaseModel):
     text: str = ""
     intent: Intent = Intent.KNOW
     id: str | None = None
+    interruptible: bool = True
     state_root: str | None = None
     parent_root: str | None = None
     graph_delta: StateGraphDelta | None = None

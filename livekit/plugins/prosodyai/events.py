@@ -17,17 +17,28 @@ from .slot import (
     InputCancelled,
     LiveServerSlotEvent,
     LiveSlotEvent,
+    MultilingualMode,
     OverlapKind,
+    PronunciationEntry,
+    ReasonDelta,
+    ReasonDone,
+    ReasonError,
+    ReasonStarted,
     ResponseInterrupted,
+    ServerSlotEvent,
+    SlotAdmitted,
     SlotAudioFixtureEvent,
     SlotBundle,
     SlotDegraded,
     SlotDropped,
     SlotDtmfEvent,
+    SlotFirstAudio,
     SlotMuteAck,
     SlotProsodyState,
+    SlotRefused,
     SlotSpeakerContext,
     SlotSpeechActivity,
+    SlotStateGraph,
     SlotUsage,
     SlotVoiceTarget,
     SlotWarning,
@@ -37,8 +48,10 @@ from .slot import (
     ToolCallInterrupted,
     ToolCallProcessed,
     ToolGate,
+    TurnTakingProfile,
     VoicemailToneDetected,
     parse_live_server_event,
+    parse_server_slot_event,
 )
 from .wire import (
     AgentStateEvent,
@@ -73,6 +86,7 @@ from .wire import (
 class SlotEventType(WireEventType):
     """Canonical ``0x03`` control event types emitted by the full-duplex speech slot."""
 
+    ADMITTED = SlotAdmitted.WIRE_TYPE
     AGENT_TEXT = AgentText.WIRE_TYPE
     ASSISTANT_NO_RESPONSE = AssistantChoseNotToRespond.WIRE_TYPE
     AUDIO_FIXTURE = SlotAudioFixtureEvent.WIRE_TYPE
@@ -83,11 +97,18 @@ class SlotEventType(WireEventType):
     DIRECTIVE_READ = DirectiveRead.WIRE_TYPE
     DROPPED = SlotDropped.WIRE_TYPE
     DTMF = SlotDtmfEvent.WIRE_TYPE
+    FIRST_AUDIO = SlotFirstAudio.WIRE_TYPE
     INPUT_CANCELLED = InputCancelled.WIRE_TYPE
     MUTE_ACK = SlotMuteAck.WIRE_TYPE
     PROSODY = SlotProsodyState.WIRE_TYPE
+    REASON_DELTA = ReasonDelta.WIRE_TYPE
+    REASON_DONE = ReasonDone.WIRE_TYPE
+    REASON_ERROR = ReasonError.WIRE_TYPE
+    REASON_STARTED = ReasonStarted.WIRE_TYPE
+    REFUSED = SlotRefused.WIRE_TYPE
     RESPONSE_INTERRUPTED = ResponseInterrupted.WIRE_TYPE
     SPEECH_ACTIVITY = SlotSpeechActivity.WIRE_TYPE
+    STATE_GRAPH = SlotStateGraph.WIRE_TYPE
     THOUGHT_DONE = ThoughtDone.WIRE_TYPE
     TOOL_CALL = ToolCall.WIRE_TYPE
     TOOL_GATE = ToolGate.WIRE_TYPE
@@ -120,21 +141,32 @@ __all__ = [
     "LiveSlotEvent",
     "ModelEvent",
     "MomentRecordEvent",
+    "MultilingualMode",
     "NewSpeakerEvent",
     "OverlapKind",
     "ProminenceEvent",
+    "PronunciationEntry",
+    "ReasonDelta",
+    "ReasonDone",
+    "ReasonError",
+    "ReasonStarted",
     "ReadyEvent",
     "ResponseInterrupted",
+    "ServerSlotEvent",
+    "SlotAdmitted",
     "SlotAudioFixtureEvent",
     "SlotBundle",
     "SlotDegraded",
     "SlotDropped",
     "SlotDtmfEvent",
     "SlotEventType",
+    "SlotFirstAudio",
     "SlotMuteAck",
     "SlotProsodyState",
+    "SlotRefused",
     "SlotSpeakerContext",
     "SlotSpeechActivity",
+    "SlotStateGraph",
     "SlotUsage",
     "SlotVoiceTarget",
     "SlotWarning",
@@ -152,10 +184,12 @@ __all__ = [
     "TranscriptEvent",
     "TranscriptRevisionEvent",
     "TurnBoundaryEvent",
+    "TurnTakingProfile",
     "VoicemailToneDetected",
     "parse_control_event",
     "parse_live_server_event",
     "parse_room_event",
+    "parse_server_slot_event",
 ]
 
 
@@ -175,7 +209,7 @@ GatewayEvent = (
     | MomentRecordEvent
     | ModelEvent
     | ConversationEvent
-    | LiveServerSlotEvent
+    | ServerSlotEvent
 )
 
 
@@ -195,7 +229,7 @@ def parse_control_event(frame: GatewayControlFrame) -> GatewayEvent | None:
     if frame.kind == GatewayControlFrame.TEXT:
         return TextEvent(text=frame.payload.decode("utf-8", errors="replace"))
     if frame.kind == GatewayControlFrame.CONTROL:
-        return parse_live_server_event(frame.payload)
+        return parse_server_slot_event(frame.payload)
     body = _json_object(frame.payload)
     if body is None:
         return None
