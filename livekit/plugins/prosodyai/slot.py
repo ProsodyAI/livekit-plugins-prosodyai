@@ -427,6 +427,7 @@ class SlotAdmitted(SlotEvent):
     clock_interval_us: PositiveInt | None = None
     next_tick_in_us: NonNegativeInt | None = None
     replica_slots: PositiveInt | None = None
+    memory_checkpoint: str | None = None
 
 
 class SlotRefused(SlotError):
@@ -552,6 +553,33 @@ class SlotSpeakerContext(LiveSlotCommand):
 
     def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
         return handler.on_slot_speaker_context(self)
+
+
+class SlotCallerVoice(LiveSlotCommand):
+    """Which caller voice was heard over a span of the slot's own caller-audio clock."""
+
+    WIRE_TYPE: ClassVar[str] = "slot.caller_voice"
+    type: Literal["slot.caller_voice"] = "slot.caller_voice"
+    speaker_id: NonEmptyStr
+    start_ms: NonNegativeInt
+    end_ms: NonNegativeInt
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_caller_voice(self)
+
+
+class SlotPersonMemory(LiveSlotCommand):
+    """Where one verified caller's long-term neural memory is loaded from and saved to."""
+
+    WIRE_TYPE: ClassVar[str] = "slot.person_memory"
+    type: Literal["slot.person_memory"] = "slot.person_memory"
+    speaker_id: NonEmptyStr
+    person_id: NonEmptyStr
+    fetch: NonEmptyStr
+    store: NonEmptyStr
+
+    def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
+        return handler.on_slot_person_memory(self)
 
 
 class SlotVoiceTarget(LiveSlotCommand):
@@ -1101,6 +1129,8 @@ class LiveCommandHandler(Protocol[T_co]):
     def on_slot_audio_fixture(self, command: SlotAudioFixture) -> T_co: ...
     def on_slot_no_response(self, command: SlotChooseNoResponse) -> T_co: ...
     def on_slot_speaker_context(self, command: SlotSpeakerContext) -> T_co: ...
+    def on_slot_caller_voice(self, command: SlotCallerVoice) -> T_co: ...
+    def on_slot_person_memory(self, command: SlotPersonMemory) -> T_co: ...
     def on_slot_voice_target(self, command: SlotVoiceTarget) -> T_co: ...
     def on_say_cancel(self, command: SayCancel) -> T_co: ...
     def on_tool_call(self, command: ToolCall) -> T_co: ...
@@ -1181,6 +1211,8 @@ LiveClientSlotCommand = Annotated[
         SlotAudioFixture,
         SlotChooseNoResponse,
         SlotSpeakerContext,
+        SlotCallerVoice,
+        SlotPersonMemory,
         SlotVoiceTarget,
         SayCancel,
         ToolCall,
@@ -1201,6 +1233,8 @@ ClientSlotCommand = Annotated[
         SlotAudioFixture,
         SlotChooseNoResponse,
         SlotSpeakerContext,
+        SlotCallerVoice,
+        SlotPersonMemory,
         SlotVoiceTarget,
         SayCancel,
         ToolCall,
@@ -1311,6 +1345,8 @@ SlotControl = Annotated[
         SlotAudioFixtureEvent,
         SlotChooseNoResponse,
         SlotSpeakerContext,
+        SlotCallerVoice,
+        SlotPersonMemory,
         SlotVoiceTarget,
         ToolCallProcessed,
         ToolCallInterrupted,

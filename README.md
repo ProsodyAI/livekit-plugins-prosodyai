@@ -1,31 +1,62 @@
-# ProsodyAI plugin for LiveKit Agents
+# livekit-plugins-prosodyai
 
-A full-duplex voice for LiveKit Agents: it listens and speaks at the same time, knows who is speaking, and can be steered while it talks.
+LiveKit Agents full-duplex speech plugin for **ProsodyAI** — bridges LiveKit room audio to the ProsodyAI realtime gateway (`WS /v1/realtime`), streams bidirectional Opus/PCM audio with persistent speaker identity, exposes semantic steering (`Intent.{instructions,know,commentary}`), neural overlap/interruption gating, participant RPC tools, and live state-graph inspection.
 
-See [https://docs.livekit.io/agents/](https://docs.livekit.io/agents/) and
-[https://prosodyai.app/docs](https://prosodyai.app/docs) for more information.
+## Architecture & Module Map
 
-## Installation
+```text
+livekit/plugins/prosodyai/
+├── __init__.py               # Public exports & LiveKit Plugin.register_plugin(ProsodyAIPlugin())
+├── realtime/
+│   ├── realtime_model.py     # DuplexModel (LiveKit llm.DuplexModel implementation)
+│   ├── session.py            # DuplexSession lifecycle, audio pump, thinking, tool execution
+│   └── event_router.py       # Routes gateway, slot, conversation, and room events onto session listeners
+├── bridge.py                 # FullDuplexBridge: bidirectional audio & control plane over GatewayConnection
+├── gateway.py                # GatewayConnection, SessionOptions, reconnectable errors, URL derivation
+├── frames.py                 # Binary framing & GatewayControlFrame (including CODES=0x07 Mimi RVQ frames)
+├── tracks.py                 # Thought, Intent, StateGraphDelta, HamtTransitionFrame
+├── thinking.py               # ThoughtWrite, ToolDefinition, ToolsUpdate, ToolResult
+├── slot.py                   # Slot protocol types (admitted, first audio, prosody, speaker context, usage)
+├── events.py                 # Typed Pydantic events & parsers (parse_room_event, parse_server_slot_event, parse_control_event)
+├── wire.py                   # Vendored canonical enums: ConversationEventType, GatewayEventType, RoomEventType
+├── state_graph.py            # StateGraphClient, LiveFleetState, StateGraphSnapshot, ReasonHandle
+├── interruption.py           # ProsodyInterruptionDetector, ProsodyInterruptionStream, NeuralAudioGate
+├── room_tools.py             # RoomTools: participant RPC tool discovery (prosodyai.tools) & invocation
+├── dialogue.py               # Typed DialoguePolicy, Rule, Condition, Entails, Established, Inject, Perform
+├── directives.py             # Account directive & lexicon response models (ListDirectivesResponse)
+├── audio_resample.py         # Audio frame resampling between LiveKit 48 kHz and gateway codec clock
+├── simulation.py             # Simulation hooks for running DuplexModel against real-audio test harnesses
+├── log.py                    # Package logger
+└── version.py                # Dynamic package version
+```
+
+> `wire.py` is synced from `shared/` in the monorepo via `python3 ci/sync_wire.py`. Never edit vendored copies directly.
+
+## Installation & Prerequisites
 
 ```bash
 pip install livekit-plugins-prosodyai
 ```
 
-Requires `livekit-agents >= 1.8.13` (where `DuplexModel` lives) and `pydantic >= 2.7`.
-
-## Pre-requisites
-
-You'll need an API key from ProsodyAI. It can be set as an environment variable: `PROSODYAI_API_KEY`
+- **Python**: `>= 3.10`
+- **Core dependencies**: `livekit >= 1.2.1`, `livekit-agents >= 1.8.13` (provides `DuplexModel`), `pydantic >= 2.7`, `websockets >= 16`, `numpy >= 1.26`, `sphn >= 0.1.4`, `opentelemetry-api >= 1.30`.
+- **Environment**:
+  - `PROSODYAI_API_KEY` — organization API key (`psk_*`)
+  - `PROSODYAI_API_URL` — optional gateway origin (defaults to `https://api.prosodyai.app`; WebSocket URL derived by `gateway_ws_url()`)
 
 ## Usage
 
-`prosodyai.DuplexModel` is a LiveKit `DuplexModel` (accepting optional `api_key`, `base_url`, and `call_binding` forwarded from room dispatch metadata). Give it to an `AgentSession` as you would any speech model.
+### 1. Full-Duplex `AgentSession`
 
 ```python
 from livekit.agents import Agent, AgentSession
 from livekit.plugins import prosodyai
 
-session = AgentSession(llm=prosodyai.DuplexModel())
+model = prosodyai.DuplexModel(
+    voice="semplex",  # optional speech backend selector ("semplex" or signed call_binding)
+    # api_key=..., base_url=..., call_binding=...
+)
+session = AgentSession(llm=model)
 
 await session.start(
     room=ctx.room,
@@ -33,63 +64,50 @@ await session.start(
 )
 ```
 
-The agent's instructions reach the model when the session starts and again whenever you change them.
+For signed room calls dispatched from ProsodyAI's control plane, pass `call_binding` from room dispatch metadata so the gateway binds the call to its tenant account, agent config, and speech backend automatically.
 
-For SemPlex, select `voice="semplex"` on the plugin and point `base_url` at the
-ProsodyAI gateway. For signed room calls, the binding selects the backend. Use
-the same `DuplexModel` in audio simulations. LiveKit handles the transcript and
-session recording; register listeners on the model
-for Prosody-specific readouts such as `SlotEventType.PROSODY`,
-`ConversationEventType.STATE_DELTA`, and `ConversationEventType.INTONATION_PHRASE`.
-These events come from the live model stream. Legacy text fragments without
-source timing remain untimed.
+### 2. Mid-Utterance Steering & Tool Execution
 
-## Tools
-
-Tools are ordinary LiveKit function tools on the agent. The call decides when one should run, LiveKit runs it, and the model speaks from the result. There is nothing to wire.
+Because a full-duplex model runs continuously on the audio clock rather than waiting for turn boundaries, steer it asynchronously via `think()` or `generate_reply()`:
 
 ```python
-from livekit.agents import Agent, function_tool
+duplex = session.current_agent.duplex_session
 
-
-class Support(Agent):
-    def __init__(self) -> None:
-        super().__init__(instructions="You are the support line for Acme.")
-
-    @function_tool
-    async def lookup_order(self, order_id: str) -> str:
-        """Find an order by its number."""
-        return await orders.status(order_id)
+duplex.think("The caller is a premium customer.")  # Intent.know (background context)
+duplex.think(
+    "Tell the caller their refund was approved.", say=True
+)  # Intent.commentary (speak now)
 ```
 
-### Tools a participant offers
-
-A page or device on the call can offer tools of its own over LiveKit RPC, and the agent runs them where they live. The participant answers `prosodyai.tools` with a manifest (`{"tools": [{"name", "description", "parameters"}]}`) and serves each tool on `prosodyai.tool.<name>`, taking the arguments as a JSON payload and answering with `{"output": "..."}` or `{"error": "..."}`. `RoomTools` collects the manifests, forwards them to the call as its tool set, and when the call starts a tool, performs it on the participant that offered it and returns the reply. The TypeScript SDK's `registerRoomTools` is the participant side of the same contract.
+Standard LiveKit `@function_tool` definitions on `Agent` are forwarded via `ToolsUpdate` and executed automatically when `ToolCall` arrives. For client-hosted browser/device tools over LiveKit RPC (`prosodyai.tools` manifest + `prosodyai.tool.<name>` handlers; compatible with `@prosodyai/sdk`'s `registerRoomTools`):
 
 ```python
 from livekit.plugins.prosodyai import RoomTools
 
 tools = RoomTools(ctx.room, bridge.send_control)
 await tools.collect()  # once the gateway session is open
-tools.observe(event)  # for every gateway event the bridge yields
+tools.observe(event)  # for every gateway event emitted by the bridge
 ```
 
-## Steering the model
+### 3. Acoustic Events, Speaker Identity & Neural Interruption Gating
 
-A full-duplex model does not wait for a turn, so you do not prompt it per turn. You tell it things while it talks: something it should know, or something it should say now.
+Subscribe on `DuplexModel` or `DuplexSession` for typed Pydantic event payloads:
 
-```python
-duplex = session.current_agent.duplex_session
+| Event Enum | Key Payload Types | Meaning |
+| --- | --- | --- |
+| `RoomEventType.TRANSCRIPT` | `TranscriptEvent`, `TranscriptDelta`, `TranscriptRevisionEvent` | Caller & agent committed/revised words |
+| `RoomEventType.IDENTITY` | `IdentityEvent`, `IdentityResolvedEvent`, `NewSpeakerEvent` | Session-local `speaker_id` committed to persistent `person_id` |
+| `RoomEventType.MOMENT` | `MomentRecordEvent` | Committed turn joined to its acoustic state delta (`δ_t`) |
+| `RoomEventType.AGENT_STATE` | `AgentStateEvent` | Agent speaking/listening state transitions |
+| `GatewayEventType.*` | `SpeakerChangeEvent`, `SpeakerVerdictEvent`, `AgentToolStatusEvent` | Floor changes, lineage verdicts, and tool execution status |
+| `ConversationEventType.*` | `TurnBoundaryEvent`, `BargeInEvent`, `StateDeltaEvent`, `EntitySpanEvent`, `IntonationPhraseEvent`, `ProminenceEvent` | Acoustic 80 ms frame-clock readouts from ProsodySSM |
+| `SlotEventType.*` | `SlotAdmitted`, `SlotFirstAudio`, `SlotProsodyState`, `SlotStateGraph`, `ToolCall`, `ToolGate`, `ReasonDelta` | SemPlex speech slot lifecycle, prosody/state-graph updates, and async reasoner stream |
 
-duplex.think("The caller is a premium customer.")
-duplex.think("Tell the caller their refund was approved.", say=True)
-```
+For acoustic barge-in and backchannel classification without heuristic RMS/VAD thresholds, compose `ProsodyInterruptionDetector` / `NeuralAudioGate` from `livekit.plugins.prosodyai.interruption`.
 
-`session.generate_reply(instructions=...)` also works, and is the same as `think(..., say=True)`.
+### 4. Account Dialogue Policies & Directives
 
-## Policies
-
-Standing behaviour is a policy on the account, and a policy is objects: rules over what the caller meant, never over the words they used. Its situations come from the account's directives. The classifier trained on them and a semantic parse of the caller's words recognise each one by its meaning, so "please cancel my account" and "can you cancel my account" are one situation, and "don't cancel my account" is not, though it holds the same words. Every action a rule proposes is judged against the call's state before it reaches the speech model.
+`livekit.plugins.prosodyai.dialogue` and `directives` provide typed builders for account-level semantic policies compiled against the account lexicon (`GET /v1/accounts/{account}/directives` → `PUT /v1/accounts/{account}/policies/{id}`):
 
 ```python
 from livekit.plugins.prosodyai.dialogue import (
@@ -107,83 +125,21 @@ from livekit.plugins.prosodyai.dialogue import (
     Scope,
 )
 from livekit.plugins.prosodyai.directives import ListDirectivesResponse
-
-
-def support_policy(listing: ListDirectivesResponse) -> DialoguePolicy:
-    meanings = {s.label: s.meaning for d in listing.directives for s in d.situations()}
-    cancel = meanings["cancel_account"]
-    asked_to_cancel = Condition(entails=Entails(situation=cancel, scope=Scope.MOVE))
-    return DialoguePolicy(
-        id="support",
-        rules=(
-            Rule(
-                id="acct:cancel_terms",
-                when=(asked_to_cancel,),
-                then=(
-                    Action(
-                        inject=Inject(
-                            delivery=Delivery.KNOW,
-                            realization=Realization(
-                                text="Cancellation takes effect at the end of the billing period."
-                            ),
-                        )
-                    ),
-                ),
-                once=True,
-            ),
-            Rule(
-                id="acct:cancel",
-                when=(asked_to_cancel,),
-                then=(
-                    Action(
-                        perform=Perform(
-                            tool="cancel_account",
-                            requirements=(
-                                Requirement(established=Established(proposition=cancel)),
-                            ),
-                        )
-                    ),
-                ),
-            ),
-        ),
-    )
 ```
 
-`listing` is the body of `GET /v1/accounts/{account}/directives`, read with `ListDirectivesResponse.model_validate_json`. The first rule tells the model a fact the first time the caller asks to cancel. The second runs the agent's `cancel_account` tool, and only once the caller's request is established.
+Every `Rule` matches on semantic entailment (`Entails`) and establishes preconditions (`Established`) before permitting side-effecting `Perform(tool=...)` actions.
 
-Put the policy with `PUT /v1/accounts/{account}/policies/support`, the body `support_policy(listing).json_bytes()`, and name `support` as the agent configuration's `dialogue_policy`. The gateway checks every term against the account's lexicon before it accepts a policy, and each call keeps the version it started with.
+### 5. Live State Graph Client
 
-## Who is speaking
+`StateGraphClient` (`state_graph.py`) queries `LiveFleetState`, `StateGraphSnapshot`, and paginated `StateGraphTransitionsPage` from the gateway and wraps async reasoning tasks via `ReasonHandle`.
 
-The model commits a caller to a person when it recognises their voice. `speaker_id` is a label within one call; `person_id` is the person across calls.
+## Development & Verification
 
-```python
-model = prosodyai.DuplexModel()
-
-
-@model.on(prosodyai.RoomEventType.IDENTITY)
-def on_identity(event: prosodyai.IdentityEvent) -> None:
-    print(event.person_id, event.display_name)
+```bash
+pip install -e ".[dev]"
+ruff check .
+pytest -q
 ```
-
-## Events
-
-Subscribe on the model or on one session.
-
-| Enum | |
-| --- | --- |
-| `RoomEventType.TRANSCRIPT` | Words, the caller's and the agent's |
-| `RoomEventType.IDENTITY` | A caller committed to a person |
-| `RoomEventType.MOMENT` | A committed turn joined to its state delta (`MomentRecordEvent`) |
-| `RoomEventType.AGENT_STATE` | Agent state transitions (`AgentStateEvent`) |
-| `GatewayEventType.SPEAKER_CHANGE` | The floor passed to another speaker |
-| `GatewayEventType.AGENT_TOOL_STATUS` | A tool call started, completed or failed |
-| `ConversationEventType.TURN_BOUNDARY` | The floor passed between voices |
-| `ConversationEventType.BARGE_IN` | A second voice entered against held speech |
-| `ConversationEventType.STATE_DELTA` | A speaker's state moved against their baseline |
-| `ConversationEventType.ENTITY_SPAN` | A dictated entity's extent |
-
-`parse_room_event` decodes room data-topic events into typed `RoomEvent` objects; `from livekit.plugins.prosodyai.frames import GatewayControlFrame` exposes `GatewayControlFrame.CODES` (`0x07`) for the optional pre-encoded Mimi RVQ code frame kind.
 
 ## License
 
