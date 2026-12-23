@@ -29,7 +29,7 @@ from .frames import (
     GatewayControlFrame,
     OpusFrameCodec,
 )
-from .slot import MultilingualMode, PronunciationEntry, TurnTakingProfile
+from .slot import MultilingualMode, PronunciationEntry
 from .wire import KIND_CONTROL
 
 REALTIME_PATH = "/v1/realtime"
@@ -85,13 +85,10 @@ class SessionOptions(BaseModel):
     bundle: _NonEmptyStr | None = None
     bundle_fetch: _NonEmptyStr | None = None
     directed: bool | None = None
-    # Full SemPlex / Phonic slot tuning options
+    # Full SemPlex slot tuning options
     role_prompt: _NonEmptyStr | None = None
     voice_prompt: _NonEmptyStr | None = None
     voice_fetch: _NonEmptyStr | None = None
-    turn_taking: TurnTakingProfile | None = None
-    min_words_to_interrupt: int | None = None
-    speech_presence_threshold: float | None = None
     audio_speed: float | None = None
     default_language: _NonEmptyStr | None = None
     additional_languages: tuple[_NonEmptyStr, ...] = ()
@@ -100,8 +97,6 @@ class SessionOptions(BaseModel):
     boosted_keywords: tuple[_NonEmptyStr, ...] = ()
     pronunciation_dictionary: tuple[PronunciationEntry, ...] = ()
     detect_voicemail_tone: bool | None = None
-    enable_backchannel: bool | None = None
-    backchannel_aggressiveness: float | None = None
     external_id: _NonEmptyStr | None = None
 
     def query_params(self) -> dict[str, str]:
@@ -128,12 +123,6 @@ class SessionOptions(BaseModel):
             params["voice_prompt"] = self.voice_prompt
         if self.voice_fetch is not None:
             params["voice_fetch"] = self.voice_fetch
-        if self.turn_taking is not None:
-            params["turn_taking"] = self.turn_taking.value
-        if self.min_words_to_interrupt is not None:
-            params["min_words_to_interrupt"] = str(self.min_words_to_interrupt)
-        if self.speech_presence_threshold is not None:
-            params["speech_presence_threshold"] = str(self.speech_presence_threshold)
         if self.audio_speed is not None:
             params["audio_speed"] = str(self.audio_speed)
         if self.default_language is not None:
@@ -152,10 +141,6 @@ class SessionOptions(BaseModel):
             )
         if self.detect_voicemail_tone is not None:
             params["detect_voicemail_tone"] = "true" if self.detect_voicemail_tone else "false"
-        if self.enable_backchannel is not None:
-            params["enable_backchannel"] = "true" if self.enable_backchannel else "false"
-        if self.backchannel_aggressiveness is not None:
-            params["backchannel_aggressiveness"] = str(self.backchannel_aggressiveness)
         if self.external_id is not None:
             params["external_id"] = self.external_id
         return params

@@ -181,13 +181,6 @@ class ThoughtOutcome(StrEnum):
     LOST = "lost"
 
 
-class TurnTakingProfile(StrEnum):
-    EAGER = "eager"
-    BALANCED = "balanced"
-    PATIENT = "patient"
-    VERY_PATIENT = "very_patient"
-
-
 class MultilingualMode(StrEnum):
     AUTO = "auto"
     REQUEST = "request"
@@ -206,12 +199,6 @@ class DtmfDirection(StrEnum):
 class AudioFixtureState(StrEnum):
     PLAYING = "playing"
     PLAYED = "played"
-
-
-class OverlapKind(StrEnum):
-    BACKCHANNEL = "backchannel"
-    INTERRUPTION = "interruption"
-    FALSE_INTERRUPTION = "false_interruption"
 
 
 class PronunciationEntry(_Wire):
@@ -399,9 +386,6 @@ class SlotConfigure(SlotCommand):
     role_prompt: str | None = None
     voice: str | None = None
     voice_fetch: str | None = None
-    turn_taking: TurnTakingProfile | None = None
-    min_words_to_interrupt: NonNegativeInt | None = None
-    speech_presence_threshold: float | None = None
     audio_speed: float | None = None
     default_language: str | None = None
     additional_languages: tuple[str, ...] = ()
@@ -410,8 +394,6 @@ class SlotConfigure(SlotCommand):
     boosted_keywords: tuple[str, ...] = ()
     pronunciation_dictionary: tuple[PronunciationEntry, ...] = ()
     detect_voicemail_tone: bool | None = None
-    enable_backchannel: bool | None = None
-    backchannel_aggressiveness: float | None = None
     external_id: str | None = None
 
 
@@ -477,10 +459,7 @@ class SlotReset(LiveSlotCommand):
     role_prompt: str | None = None
     voice: str | None = None
     voice_fetch: str | None = None
-    turn_taking: TurnTakingProfile | None = None
     audio_speed: float | None = None
-    enable_backchannel: bool | None = None
-    backchannel_aggressiveness: float | None = None
 
     def dispatch_command(self, handler: "LiveCommandHandler[T_co]") -> T_co:
         return handler.on_slot_reset(self)
@@ -638,16 +617,6 @@ class ResponseInterrupted(SessionEvent):
 
     def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
         return handler.on_response_interrupted(self)
-
-
-class InputCancelled(SessionEvent):
-    WIRE_TYPE: ClassVar[str] = "input.cancelled"
-    type: Literal["input.cancelled"] = "input.cancelled"
-    frame: NonNegativeInt
-    false_interruption: bool = True
-
-    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
-        return handler.on_input_cancelled(self)
 
 
 class AssistantChoseNotToRespond(SessionEvent):
@@ -841,17 +810,6 @@ class SlotFirstAudio(SessionEvent):
 
     def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
         return handler.on_slot_first_audio(self)
-
-
-class BackchannelEmitted(SessionEvent):
-    WIRE_TYPE: ClassVar[str] = "slot.backchannel"
-    type: Literal["slot.backchannel"] = "slot.backchannel"
-    frame: NonNegativeInt
-    token: str = ""
-    overlap_kind: OverlapKind = OverlapKind.BACKCHANNEL
-
-    def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
-        return handler.on_backchannel_emitted(self)
 
 
 # ---------------------------------------------------------------------------
@@ -1115,7 +1073,6 @@ class LiveServerEventHandler(Protocol[T_co]):
     def on_slot_usage(self, event: SlotUsage) -> T_co: ...
     def on_speech_activity(self, event: SlotSpeechActivity) -> T_co: ...
     def on_response_interrupted(self, event: ResponseInterrupted) -> T_co: ...
-    def on_input_cancelled(self, event: InputCancelled) -> T_co: ...
     def on_assistant_no_response(self, event: AssistantChoseNotToRespond) -> T_co: ...
     def on_slot_mute_ack(self, event: SlotMuteAck) -> T_co: ...
     def on_slot_dtmf(self, event: SlotDtmfEvent) -> T_co: ...
@@ -1127,7 +1084,6 @@ class LiveServerEventHandler(Protocol[T_co]):
     def on_slot_prosody(self, event: SlotProsodyState) -> T_co: ...
     def on_slot_state_graph(self, event: SlotStateGraph) -> T_co: ...
     def on_slot_first_audio(self, event: SlotFirstAudio) -> T_co: ...
-    def on_backchannel_emitted(self, event: BackchannelEmitted) -> T_co: ...
     def on_agent_text(self, event: AgentText) -> T_co: ...
     def on_thought_done(self, event: ThoughtDone) -> T_co: ...
     def on_directive_read(self, event: DirectiveRead) -> T_co: ...
@@ -1221,7 +1177,6 @@ LiveServerSlotEvent = Annotated[
         SlotUsage,
         SlotSpeechActivity,
         ResponseInterrupted,
-        InputCancelled,
         AssistantChoseNotToRespond,
         SlotMuteAck,
         SlotDtmfEvent,
@@ -1233,7 +1188,6 @@ LiveServerSlotEvent = Annotated[
         SlotProsodyState,
         SlotStateGraph,
         SlotFirstAudio,
-        BackchannelEmitted,
         AgentText,
         ThoughtDone,
         DirectiveRead,
@@ -1257,7 +1211,6 @@ ServerSlotEvent = Annotated[
         SlotUsage,
         SlotSpeechActivity,
         ResponseInterrupted,
-        InputCancelled,
         AssistantChoseNotToRespond,
         SlotMuteAck,
         SlotDtmfEvent,
@@ -1269,7 +1222,6 @@ ServerSlotEvent = Annotated[
         SlotProsodyState,
         SlotStateGraph,
         SlotFirstAudio,
-        BackchannelEmitted,
         AgentText,
         ThoughtDone,
         DirectiveRead,
@@ -1297,7 +1249,6 @@ SlotControl = Annotated[
         SlotDegraded,
         SlotSpeechActivity,
         ResponseInterrupted,
-        InputCancelled,
         AssistantChoseNotToRespond,
         SlotMute,
         SlotMuteAck,
@@ -1318,7 +1269,6 @@ SlotControl = Annotated[
         SlotProsodyState,
         SlotStateGraph,
         SlotFirstAudio,
-        BackchannelEmitted,
         AgentText,
         ThoughtDone,
         SayCancel,

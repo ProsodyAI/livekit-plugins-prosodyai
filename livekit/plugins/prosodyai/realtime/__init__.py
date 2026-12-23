@@ -1,5 +1,4 @@
 from .realtime_model import (
-    BackchannelEmitted,
     BargeInEvent,
     ConversationEventType,
     DuplexModel,
@@ -8,7 +7,6 @@ from .realtime_model import (
     LiveFleetState,
     NeuralAudioGate,
     OverlapClassification,
-    OverlapKind,
     ProsodyInterruptionDetector,
     ProsodyInterruptionStream,
     ProsodyOverlapDecision,
@@ -31,7 +29,6 @@ from .realtime_model import (
 )
 
 __all__ = [
-    "BackchannelEmitted",
     "BargeInEvent",
     "ConversationEventType",
     "DuplexModel",
@@ -40,7 +37,6 @@ __all__ = [
     "LiveFleetState",
     "NeuralAudioGate",
     "OverlapClassification",
-    "OverlapKind",
     "ProsodyInterruptionDetector",
     "ProsodyInterruptionStream",
     "ProsodyOverlapDecision",
