@@ -1,10 +1,10 @@
-"""Neural speech gating and interruption detection backed by ProsodyAI events.
+"""Neural speech gating and observation adapter backed by ProsodyAI events.
 
 Both :class:`NeuralAudioGate` and :class:`ProsodyInterruptionDetector` derive
-every decision from model-committed neural readouts (``SlotSpeechActivity``,
-``BargeInEvent``, ``ResponseInterrupted``, ``InputCancelled``,
-``BackchannelEmitted``, and ``TurnBoundaryEvent``) rather than downstream PCM
-RMS or VAD heuristics.
+readouts strictly from model-committed neural observations
+(``SlotSpeechActivity``, ``BargeInEvent``, ``ResponseInterrupted``, and
+``TurnBoundaryEvent``) rather than downstream PCM RMS, VAD, or heuristic
+turn-interruption rules.
 """
 
 from __future__ import annotations
@@ -29,9 +29,7 @@ from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
 from livekit.agents.voice.turn import InterruptionOptions, TurnHandlingOptions
 
 from .events import (
-    BackchannelEmitted,
     BargeInEvent,
-    InputCancelled,
     ResponseInterrupted,
     SlotEventType,
     SlotSpeechActivity,
@@ -50,30 +48,39 @@ __all__ = [
     "ProsodyOverlapDecision",
 ]
 
-_TEXT_FALLBACK_HOLD_FRAMES = 5
+_SLOT_AUDIO_GATE_SILENCE_RMS = 6e-4
+_SLOT_AUDIO_GATE_MIN_SILENCE_S = 0.8
 _EOT_UNLIKELY_THRESHOLD = 0.5
 
 
 class NeuralAudioGate:
-    """``llm.AudioGate`` driven by neural ``SlotSpeechActivity(ASSISTANT)`` (zero PCM RMS).
+    """Full-duplex ``llm.AudioGate`` for continuous 24 kHz SemPlex decoded Mimi PCM.
 
-    Eliminates the 500 ms PCM RMS silence tail of LiveKit's fallback
-    ``AdaptiveNoiseGate`` by opening and closing output bursts directly on
-    committed assistant speech edges, ``ResponseInterrupted``, and unresolved
-    ``BargeInEvent``.
+    Delegates burst boundaries to LiveKit's ``llm.FixedGate`` (``6e-4`` floor,
+    ``800 ms`` silence tail, matching TypeScript ``packages/agents``) so Moshi's
+    full-duplex output plays cleanly through end-of-word acoustic decay, brief
+    pauses, and native Moshi-owned barge-in yield without hard-cutting on
+    ``SlotSpeechActivity`` booleans.
     """
 
-    def __init__(self, *, text_fallback_frames: int = _TEXT_FALLBACK_HOLD_FRAMES) -> None:
-        self._assistant_speaking = False
+    def __init__(
+        self,
+        *,
+        silence: float = _SLOT_AUDIO_GATE_SILENCE_RMS,
+        min_silence_duration: float = _SLOT_AUDIO_GATE_MIN_SILENCE_S,
+        text_fallback_frames: int = 5,
+    ) -> None:
+        del text_fallback_frames
+        self._audio_gate = llm.FixedGate(
+            silence,
+            min_silence_duration=min_silence_duration,
+        )
+        self._active = False
         self._neural_activity_seen = False
-        self._text_fallback_remaining = 0
-        self._text_fallback_frames = max(1, int(text_fallback_frames))
 
     @property
     def active(self) -> bool:
-        if self._neural_activity_seen:
-            return self._assistant_speaking
-        return self._assistant_speaking or self._text_fallback_remaining > 0
+        return self._active
 
     @property
     def neural_activity_seen(self) -> bool:
@@ -81,35 +88,28 @@ class NeuralAudioGate:
 
     def set_assistant_speaking(self, active: bool) -> None:
         self._neural_activity_seen = True
-        self._assistant_speaking = bool(active)
-        if not self._assistant_speaking:
-            self._text_fallback_remaining = 0
+        if active:
+            self._active = True
+        # Never hard-cut the gate on active=False: Moshi's decoded PCM closes
+        # naturally once audio reaches silence, avoiding end-of-word clipping.
 
     def note_text_output(self) -> None:
-        """Open a bounded non-RMS window only before any neural ``SlotSpeechActivity`` arrives."""
-        if not self._neural_activity_seen:
-            self._text_fallback_remaining = self._text_fallback_frames
+        """Retained for caller compatibility; audio bursts are governed by decoded PCM."""
 
     def deactivate(self) -> None:
-        self._assistant_speaking = False
-        self._text_fallback_remaining = 0
+        self._active = False
+        self._audio_gate.deactivate()
 
     def update(self, frame: rtc.AudioFrame) -> bool:
-        del frame  # Gated strictly by neural speech activity, never PCM RMS.
-        if self._neural_activity_seen:
-            return self._assistant_speaking
-        if self._text_fallback_remaining > 0:
-            self._text_fallback_remaining -= 1
-            return True
-        return self._assistant_speaking
+        open_burst = self._audio_gate.update(frame)
+        self._active = open_burst
+        return open_burst
 
 
 class OverlapClassification(StrEnum):
     """Typed classification of overlapping speech reported by ProsodyAI."""
 
     INTERRUPTION = "interruption"
-    BACKCHANNEL = "backchannel"
-    FALSE_INTERRUPTION = "false_interruption"
     RESOLVED = "resolved"
 
 
@@ -173,14 +173,13 @@ class ProsodyInterruptionStream:
 class ProsodyInterruptionDetector(
     rtc.EventEmitter[Literal["overlapping_speech", "error", "metrics_collected"]]
 ):
-    """Neural interruption and turn-handling adapter for LiveKit Agents.
+    """Neural overlap observation adapter for LiveKit Agents.
 
     Subscribes to a ProsodyAI :class:`DuplexModel` or :class:`DuplexSession`
     (or accepts direct typed event observations) and translates committed
-    neural ``BargeInEvent``, ``ResponseInterrupted``, ``InputCancelled``,
-    ``BackchannelEmitted``, ``TurnBoundaryEvent``, and ``SlotSpeechActivity``
-    readouts into LiveKit ``OverlappingSpeechEvent`` emissions and
-    ``TurnHandlingOptions`` configuration.
+    neural ``BargeInEvent``, ``ResponseInterrupted``, ``TurnBoundaryEvent``,
+    and ``SlotSpeechActivity`` readouts into LiveKit ``OverlappingSpeechEvent``
+    emissions and ``TurnHandlingOptions`` configuration.
     """
 
     def __init__(self, source: rtc.EventEmitter[Any] | None = None) -> None:
@@ -231,8 +230,6 @@ class ProsodyInterruptionDetector(
             (ConversationEventType.BARGE_IN, self.observe_barge_in),
             (ConversationEventType.TURN_BOUNDARY, self.observe_turn_boundary),
             (SlotEventType.RESPONSE_INTERRUPTED, self.observe_response_interrupted),
-            (SlotEventType.INPUT_CANCELLED, self.observe_input_cancelled),
-            (SlotEventType.BACKCHANNEL, self.observe_backchannel),
             (SlotEventType.SPEECH_ACTIVITY, self.observe_speech_activity),
         )
         for event_name, handler in bindings:
@@ -259,18 +256,12 @@ class ProsodyInterruptionDetector(
         self,
         *,
         enabled: bool = True,
-        resume_false_interruption: bool = True,
-        false_interruption_timeout: float | None = 2.0,
-        min_words: int = 0,
         use_detector_for_turn_detection: bool = False,
     ) -> TurnHandlingOptions:
-        """Build LiveKit ``TurnHandlingOptions`` wired to ProsodyAI neural turn-taking."""
+        """Build LiveKit ``TurnHandlingOptions`` delegating turn-taking to the duplex model."""
         interruption: InterruptionOptions = {
             "enabled": enabled,
             "discard_audio_if_uninterruptible": False,
-            "min_words": max(0, int(min_words)),
-            "resume_false_interruption": resume_false_interruption,
-            "false_interruption_timeout": false_interruption_timeout,
         }
         return TurnHandlingOptions(
             turn_detection=self if use_detector_for_turn_detection else "realtime_llm",
@@ -375,40 +366,6 @@ class ProsodyInterruptionDetector(
         )
         return decision
 
-    def observe_input_cancelled(self, event: InputCancelled) -> ProsodyOverlapDecision:
-        now = time.time()
-        started_at = self._overlap_started_at
-        self._user_speaking = False
-        self._overlap_started_at = None
-        decision = ProsodyOverlapDecision(
-            classification=OverlapClassification.FALSE_INTERRUPTION,
-            is_interruption=False,
-            frame=event.frame,
-        )
-        self._emit_overlap(
-            decision,
-            detected_at=now,
-            started_at=started_at,
-            agent_ended=False,
-        )
-        return decision
-
-    def observe_backchannel(self, event: BackchannelEmitted) -> ProsodyOverlapDecision:
-        now = time.time()
-        decision = ProsodyOverlapDecision(
-            classification=OverlapClassification.BACKCHANNEL,
-            is_interruption=False,
-            frame=event.frame,
-            token=event.token,
-        )
-        self._emit_overlap(
-            decision,
-            detected_at=now,
-            started_at=self._overlap_started_at or now,
-            agent_ended=False,
-        )
-        return decision
-
     def _emit_overlap(
         self,
         decision: ProsodyOverlapDecision,
@@ -439,9 +396,7 @@ class ProsodyInterruptionDetector(
                 prediction_duration=0.0,
                 detection_delay=delay,
                 num_interruptions=1 if decision.is_interruption else 0,
-                num_backchannels=1
-                if decision.classification is OverlapClassification.BACKCHANNEL
-                else 0,
+                num_backchannels=0,
                 num_requests=1,
                 metadata=Metadata(model_name=self.model, model_provider=self.provider),
             ),

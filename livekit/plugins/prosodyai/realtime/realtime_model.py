@@ -23,9 +23,7 @@ from livekit.agents.types import NOT_GIVEN, NotGivenOr
 from livekit.agents.utils import is_given
 
 from ..events import (
-    BackchannelEmitted,
     BargeInEvent,
-    OverlapKind,
     ReasonDone,
     ReasonStarted,
     SlotAdmitted,
@@ -62,7 +60,6 @@ from ..wire import (
 from .session import NUM_CHANNELS, DuplexSession
 
 __all__ = [
-    "BackchannelEmitted",
     "BargeInEvent",
     "ConversationEventType",
     "DuplexModel",
@@ -72,7 +69,6 @@ __all__ = [
     "NUM_CHANNELS",
     "NeuralAudioGate",
     "OverlapClassification",
-    "OverlapKind",
     "ProsodyInterruptionDetector",
     "ProsodyInterruptionStream",
     "ProsodyOverlapDecision",

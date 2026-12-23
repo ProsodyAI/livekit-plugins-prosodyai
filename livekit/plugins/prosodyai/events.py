@@ -11,14 +11,11 @@ from .frames import GatewayControlFrame
 from .slot import (
     AgentText,
     AssistantChoseNotToRespond,
-    BackchannelEmitted,
     DirectiveRead,
     Firing,
-    InputCancelled,
     LiveServerSlotEvent,
     LiveSlotEvent,
     MultilingualMode,
-    OverlapKind,
     PronunciationEntry,
     ReasonDelta,
     ReasonDone,
@@ -48,7 +45,6 @@ from .slot import (
     ToolCallInterrupted,
     ToolCallProcessed,
     ToolGate,
-    TurnTakingProfile,
     VoicemailToneDetected,
     parse_live_server_event,
     parse_server_slot_event,
@@ -90,7 +86,6 @@ class SlotEventType(WireEventType):
     AGENT_TEXT = AgentText.WIRE_TYPE
     ASSISTANT_NO_RESPONSE = AssistantChoseNotToRespond.WIRE_TYPE
     AUDIO_FIXTURE = SlotAudioFixtureEvent.WIRE_TYPE
-    BACKCHANNEL = BackchannelEmitted.WIRE_TYPE
     BUNDLE = SlotBundle.WIRE_TYPE
     DEGRADED = SlotDegraded.WIRE_TYPE
     DIRECTIVE_FIRING = Firing.WIRE_TYPE
@@ -98,7 +93,6 @@ class SlotEventType(WireEventType):
     DROPPED = SlotDropped.WIRE_TYPE
     DTMF = SlotDtmfEvent.WIRE_TYPE
     FIRST_AUDIO = SlotFirstAudio.WIRE_TYPE
-    INPUT_CANCELLED = InputCancelled.WIRE_TYPE
     MUTE_ACK = SlotMuteAck.WIRE_TYPE
     PROSODY = SlotProsodyState.WIRE_TYPE
     REASON_DELTA = ReasonDelta.WIRE_TYPE
@@ -125,7 +119,6 @@ __all__ = [
     "AgentToolEvent",
     "AgentToolStatusEvent",
     "AssistantChoseNotToRespond",
-    "BackchannelEmitted",
     "BargeInEvent",
     "ConversationEvent",
     "DirectiveRead",
@@ -134,7 +127,6 @@ __all__ = [
     "GatewayEvent",
     "IdentityEvent",
     "IdentityResolvedEvent",
-    "InputCancelled",
     "IntonationPhraseEvent",
     "IntonationTerminal",
     "LiveServerSlotEvent",
@@ -143,7 +135,6 @@ __all__ = [
     "MomentRecordEvent",
     "MultilingualMode",
     "NewSpeakerEvent",
-    "OverlapKind",
     "ProminenceEvent",
     "PronunciationEntry",
     "ReasonDelta",
@@ -184,7 +175,6 @@ __all__ = [
     "TranscriptEvent",
     "TranscriptRevisionEvent",
     "TurnBoundaryEvent",
-    "TurnTakingProfile",
     "VoicemailToneDetected",
     "parse_control_event",
     "parse_live_server_event",

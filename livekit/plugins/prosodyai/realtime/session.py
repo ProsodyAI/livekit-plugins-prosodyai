@@ -14,7 +14,6 @@ from livekit import rtc
 from livekit.agents import llm, utils
 from livekit.agents.types import NOT_GIVEN, NotGivenOr
 from livekit.agents.utils import is_given
-from livekit.agents.utils.aio.channel import ChanClosed, ChanEmpty
 
 from ..bridge import FullDuplexBridge
 from ..events import (
@@ -40,7 +39,6 @@ from ..slot import (
     SlotPromptUpdate,
     SlotReset,
     ToolCall,
-    TurnTakingProfile,
 )
 from ..state_graph import LiveFleetState, ReasonHandle, StateGraphSnapshot
 from ..thinking import (
@@ -135,16 +133,6 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         """Most recent 46-head Mamba-3 ``SlotProsodyState`` (causal frame + open-SPAN)."""
         return self._router.latest_prosody_state
 
-    def flush_audio(self) -> int:
-        """Immediately discard stale buffered agent audio frames (e.g. on unresolved barge-in)."""
-        flushed = 0
-        while True:
-            try:
-                self._audio_ch.recv_nowait()
-                flushed += 1
-            except (ChanEmpty, ChanClosed):
-                return flushed
-
     def send_speaker_context(self, context: SlotSpeakerContext) -> None:
         """Bind or switch the speech slot's active caller lineage to a verified ``person_id``."""
         self._control(context)
@@ -153,11 +141,11 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         """Update or clear the speech slot's output voice / prosody target mid-call."""
         self._control(target)
 
-    def cancel_speech(self, *, thought_id: str = "*") -> None:
-        """Cancel in-flight speech output on the SemPlex slot (``say.cancel``)."""
-        self._gate.deactivate()
-        self.flush_audio()
-        self._control(SayCancel(id=thought_id.strip() or "*"))
+    def cancel_speech(self, *, thought_id: str) -> None:
+        """Cancel one queued guided thought by explicit ID without flushing duplex audio."""
+        cleaned = thought_id.strip()
+        if cleaned and cleaned != "*":
+            self._control(SayCancel(id=cleaned))
 
     def update_prompt(self, role_prompt: str) -> None:
         """Update the speech slot's active system prompt mid-call."""
@@ -171,10 +159,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         role_prompt: str | None = None,
         voice: str | None = None,
         voice_fetch: str | None = None,
-        turn_taking: TurnTakingProfile | None = None,
         audio_speed: float | None = None,
-        enable_backchannel: bool | None = None,
-        backchannel_aggressiveness: float | None = None,
     ) -> None:
         """Reset the SemPlex slot state (optionally loading a new prompt/voice)."""
         self._control(
@@ -182,10 +167,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
                 role_prompt=role_prompt,
                 voice=voice,
                 voice_fetch=voice_fetch,
-                turn_taking=turn_taking,
                 audio_speed=audio_speed,
-                enable_backchannel=enable_backchannel,
-                backchannel_aggressiveness=backchannel_aggressiveness,
             )
         )
 
@@ -530,7 +512,7 @@ class DuplexSession(llm.DuplexSession[WireEventType]):
         async for frame in self._audio_ch:
             frame_idx = self._output_audio_frames
             self._output_audio_frames += 1
-            if self._gate.is_speaking or frame_idx == 0:
+            if self._gate.active or frame_idx == 0:
                 self._router.note_downlink_audio(frame_idx)
             yield llm.DuplexAudioFrame(frame=frame, start_ms=frame_idx * FRAME_MS)
 

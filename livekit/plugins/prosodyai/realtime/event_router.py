@@ -12,7 +12,6 @@ from livekit.agents.metrics.base import Metadata
 from ..events import (
     AgentText,
     AgentToolStatusEvent,
-    BackchannelEmitted,
     BargeInEvent,
     DirectiveRead,
     Firing,
@@ -63,8 +62,6 @@ class SessionEventSink(Protocol):
 
     @property
     def model_label(self) -> str: ...
-
-    def flush_audio(self) -> int: ...
 
     def emit(self, event: Any, *args: Any) -> Any: ...
 
@@ -277,13 +274,8 @@ class GatewayEventRouter:
             self._handle_speech_activity(event)
             return
         if isinstance(event, ResponseInterrupted):
-            if not self._sink.is_closed:
-                self._gate.deactivate()
-                self._sink.flush_audio()
+            # Full-duplex model owns playback yield; never flush audio or deactivate gate here.
             self._sink.emit_plugin(SlotEventType.RESPONSE_INTERRUPTED, event)
-            return
-        if isinstance(event, BackchannelEmitted):
-            self._sink.emit_plugin(SlotEventType.BACKCHANNEL, event)
             return
         if isinstance(event, ThoughtDone):
             if event.state_root:
@@ -440,8 +432,7 @@ class GatewayEventRouter:
 
     def _handle_barge_in(self, event: BargeInEvent) -> None:
         if not event.resolved:
-            self._gate.deactivate()
-            self._sink.flush_audio()
+            # Full-duplex model owns playback yield; never flush audio or deactivate gate here.
             if not self._user_speaking_from_activity:
                 self._barge_in_started_speech = True
                 self._sink.emit("input_speech_started", llm.InputSpeechStartedEvent())
