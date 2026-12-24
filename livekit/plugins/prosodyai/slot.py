@@ -977,10 +977,22 @@ class ReasonStarted(ReasonEvent):
         return handler.on_reason_started(self)
 
 
+class ReasonToolCall(BaseModel):
+    """One complete tool call parsed by the model server."""
+
+    id: NonEmptyStr
+    name: NonEmptyStr
+    arguments: str = "{}"
+
+
 class ReasonDelta(ReasonEvent):
+    """Caller-facing ``content``, private ``reasoning``, or complete ``tool_calls``."""
+
     WIRE_TYPE: ClassVar[str] = "reason.delta"
     type: Literal["reason.delta"] = "reason.delta"
-    content: str
+    content: str = ""
+    reasoning: str = ""
+    tool_calls: tuple[ReasonToolCall, ...] = ()
 
     def dispatch_event(self, handler: "LiveServerEventHandler[T_co]") -> T_co:
         return handler.on_reason_delta(self)
