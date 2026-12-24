@@ -1122,6 +1122,8 @@ class TranscriptDelta(_Wire):
     final: bool = True
     frame: NonNegativeInt | None = None
     ipa: str | None = None
+    #: What ProsodySSM heard the caller dictating under this word (``EntityKind``).
+    entity_kind: str | None = None
 
 
 class Transcript(_Wire):
