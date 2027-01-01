@@ -70,12 +70,14 @@ class NeuralAudioGate:
         min_silence_duration: float = _SLOT_AUDIO_GATE_MIN_SILENCE_S,
         text_fallback_frames: int = 5,
     ) -> None:
-        del text_fallback_frames
         self._audio_gate = llm.FixedGate(
             silence,
             min_silence_duration=min_silence_duration,
         )
+        self._text_fallback_frames = max(0, text_fallback_frames)
+        self._text_hold_frames = 0
         self._active = False
+        self._neural_active = False
         self._neural_activity_seen = False
 
     @property
@@ -88,20 +90,32 @@ class NeuralAudioGate:
 
     def set_assistant_speaking(self, active: bool) -> None:
         self._neural_activity_seen = True
+        self._neural_active = active
         if active:
             self._active = True
-        # Never hard-cut the gate on active=False: Moshi's decoded PCM closes
-        # naturally once audio reaches silence, avoiding end-of-word clipping.
+        # Never hard-cut _audio_gate on active=False: Moshi's decoded PCM closes
+        # naturally once audio reaches silence, avoiding end-of-word clipping
+        # while guaranteeing every turn closes its LiveKit burst cleanly.
 
     def note_text_output(self) -> None:
-        """Retained for caller compatibility; audio bursts are governed by decoded PCM."""
+        """Hold the gate briefly when text precedes acoustic onset on slots without speech activity."""
+        if not self._neural_activity_seen:
+            self._text_hold_frames = max(self._text_hold_frames, self._text_fallback_frames)
+            self._active = True
 
     def deactivate(self) -> None:
         self._active = False
+        self._neural_active = False
+        self._text_hold_frames = 0
         self._audio_gate.deactivate()
 
     def update(self, frame: rtc.AudioFrame) -> bool:
-        open_burst = self._audio_gate.update(frame)
+        acoustic_open = self._audio_gate.update(frame)
+        text_hold = False
+        if self._text_hold_frames > 0:
+            self._text_hold_frames -= 1
+            text_hold = True
+        open_burst = self._neural_active or text_hold or acoustic_open
         self._active = open_burst
         return open_burst
 
