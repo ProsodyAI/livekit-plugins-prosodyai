@@ -392,6 +392,7 @@ def parse_gateway_model_event(frame: Mapping[str, Any]) -> Optional[GatewayModel
 
 class RoomEventType(WireEventType):
     AGENT_STATE = "agent.state"
+    SPEECH_WAKE = "speech.wake"
     TEXT = "prosodyai.text"
     IDENTITY = "prosodyai.identity"
     TRANSCRIPT = "prosodyai.transcript"
@@ -408,6 +409,18 @@ UNKNOWN_SPEAKER_ID = "unknown"
 class AgentStateEvent(WireShape):
     TYPE: ClassVar[RoomEventType] = RoomEventType.AGENT_STATE
     state: str
+
+
+@dataclass(frozen=True)
+class SpeechWakeEvent(WireShape):
+    """Live replica readiness for one fleet service, published on the room topic."""
+
+    TYPE: ClassVar[RoomEventType] = RoomEventType.SPEECH_WAKE
+    service: str
+    status: str
+    ready: bool
+    active_replicas: int
+    wake_requested: bool
 
 
 @dataclass(frozen=True)
@@ -542,6 +555,7 @@ class SessionEvent:
 
 ROOM_TOPIC_EVENTS: tuple[type, ...] = (
     AgentStateEvent,
+    SpeechWakeEvent,
     TextEvent,
     IdentityEvent,
     TranscriptEvent,
